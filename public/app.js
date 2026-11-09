@@ -30,6 +30,10 @@ let gameId = 0;                 // invalidates in-flight engine replies
 let pendingPromo = null;        // {from,to,moves:[...]}
 let evalWhiteCp = 0;            // centipawns, White perspective
 let evalMate = null;
+// custom setup mode
+let setupMode = false;
+let setup = null;               // { board, turn, sel } while setting up
+let savedGame = null;           // snapshot to restore on cancel
 
 const pieceImg = (color, type) => `/pieces/${color.toUpperCase()}${type.toUpperCase()}.png`;
 
@@ -56,7 +60,22 @@ function boardToDisp(b) {
 }
 
 // ---------- rendering ----------
+function updateCards() {
+  // player names (top = side at top of board)
+  const topColor = orientation === 'w' ? 'b' : 'w';
+  const topIsYou = topColor === playerColor;
+  $('name-top').textContent = topIsYou ? 'You' : (engineOn ? 'Stockfish' : 'Manual');
+  $('name-bottom').textContent = topIsYou ? (engineOn ? 'Stockfish' : 'Manual') : 'You';
+  $('elo-top').textContent = topIsYou ? (playerColor === 'w' ? 'White' : 'Black') : (engineOn ? '3190' : 'OFF');
+  $('you-color').textContent = playerColor === 'w' ? 'White' : 'Black';
+  $('avatar-top').textContent = topIsYou ? '♔' : '🤖';
+  $('avatar-bottom').textContent = topIsYou ? '🤖' : '♔';
+}
+
 function render() {
+  if (setupMode) { renderSetup(); return; }
+  $('setup-box').classList.add('hidden');
+  $('moves-box').classList.remove('hidden');
   const status = gameStatus(state);
   const check = status.check || inCheck(state, state.turn);
   // who the human may move right now
@@ -92,15 +111,7 @@ function render() {
       (piece && piece.c === humanColor && !gameOver && !thinking) ? 'pointer' : 'default';
   }
 
-  // player cards (top = side at top of board)
-  const topColor = orientation === 'w' ? 'b' : 'w';
-  const topIsYou = topColor === playerColor;
-  $('name-top').textContent = topIsYou ? 'You' : (engineOn ? 'Stockfish' : 'Manual');
-  $('name-bottom').textContent = topIsYou ? (engineOn ? 'Stockfish' : 'Manual') : 'You';
-  $('elo-top').textContent = topIsYou ? (playerColor === 'w' ? 'White' : 'Black') : (engineOn ? '3190' : 'OFF');
-  $('you-color').textContent = playerColor === 'w' ? 'White' : 'Black';
-  $('avatar-top').textContent = topIsYou ? '♔' : '🤖';
-  $('avatar-bottom').textContent = topIsYou ? '🤖' : '♔';
+  updateCards();
 
   // eval bar
   let winWhite;
@@ -137,12 +148,180 @@ function render() {
   $('btn-resign').disabled = gameOver || thinking;
   $('btn-draw').disabled = gameOver || thinking;
   $('btn-best').disabled = gameOver || thinking;
+  $('btn-custom').disabled = false;
   $('btn-engine').textContent = engineOn ? '⏸ Engine: ON' : '▶ Engine: OFF';
   $('sel-color').disabled = sanHistory.length > 0;
   $('sel-color').value = playerColor;
 
   renderMoves();
 }
+
+// ---------- custom setup ----------
+function renderSetup() {
+  $('setup-box').classList.remove('hidden');
+  $('moves-box').classList.add('hidden');
+  updateCards();
+
+  for (let d = 0; d < 64; d++) {
+    const b = dispToBoard(d);
+    const el = squares[d];
+    const piece = setup.board[b];
+    const isLight = (rowOf(b) + colOf(b)) % 2 === 0;
+    const dr = (d / 8) | 0, dc = d % 8;
+    el.className = 'sq ' + (isLight ? 'light' : 'dark');
+    let html = '';
+    if (piece) html += `<img class="piece-img" src="${pieceImg(piece.c, piece.t)}" alt="">`;
+    const coordColor = isLight ? 'var(--dark)' : 'var(--light)';
+    if (dc === 0) html += `<span class="coord" style="left:2px;top:1px;color:${coordColor}">${8 - rowOf(b)}</span>`;
+    if (dr === 7) html += `<span class="coord" style="right:2px;bottom:1px;color:${coordColor}">${FILES[colOf(b)]}</span>`;
+    el.innerHTML = html;
+    el.style.cursor = 'pointer';
+  }
+
+  // eval bar neutral
+  evalFill.style.height = '50%';
+  evalNum.textContent = '+0.0';
+
+  statusEl.textContent = 'Custom setup — place pieces';
+  statusEl.className = 'idle';
+  thinkingEl.classList.add('hidden');
+
+  // palette selection ring
+  document.querySelectorAll('.pal-btn').forEach((btn) => {
+    const s = btn.dataset.sel;
+    const on = setup.sel && ((s.startsWith('w') || s.startsWith('b'))
+      ? (setup.sel !== 'erase' && s === setup.sel.c + setup.sel.t)
+      : s === setup.sel);
+    btn.classList.toggle('sel', !!on);
+  });
+  $('btn-turn-w').classList.toggle('on', setup.turn === 'w');
+  $('btn-turn-b').classList.toggle('on', setup.turn === 'b');
+
+  // validation
+  const v = validateSetup();
+  $('setup-msg').textContent = v.ok ? 'Ready — pick who moves first and press Play' : v.reason;
+  $('btn-play-custom').disabled = !v.ok;
+
+  // buttons: game controls frozen while setting up
+  $('btn-undo').disabled = true;
+  $('btn-resign').disabled = true;
+  $('btn-draw').disabled = true;
+  $('btn-best').disabled = true;
+  $('btn-custom').disabled = true;
+  $('btn-engine').textContent = engineOn ? '⏸ Engine: ON' : '▶ Engine: OFF';
+  $('sel-color').disabled = false;
+  $('sel-color').value = playerColor;
+}
+
+function validateSetup() {
+  const s = { board: setup.board, turn: setup.turn, castling: { K: 0, Q: 0, k: 0, q: 0 }, ep: -1, half: 0, full: 1 };
+  const kings = { w: 0, b: 0 };
+  for (let i = 0; i < 64; i++) {
+    const p = setup.board[i];
+    if (!p) continue;
+    if (p.t === 'k') kings[p.c]++;
+    if (p.t === 'p' && (rowOf(i) === 0 || rowOf(i) === 7))
+      return { ok: false, reason: 'No pawns on rank 1 or 8' };
+  }
+  if (!kings.w || !kings.b) return { ok: false, reason: 'Each side needs exactly one king' };
+  const other = setup.turn === 'w' ? 'b' : 'w';
+  if (inCheck(s, other))
+    return { ok: false, reason: `Illegal — the ${other === 'w' ? 'white' : 'black'} king is in check but it's not their turn` };
+  return { ok: true };
+}
+
+// build the piece palette (Chess.com images + eraser)
+(function buildPalette() {
+  const el = $('palette');
+  const mk = (sel, html, cls = '') => {
+    const b = document.createElement('button');
+    b.className = 'pal-btn ' + cls;
+    b.dataset.sel = sel;
+    b.innerHTML = html;
+    b.onclick = () => { setup.sel = sel === 'erase' ? 'erase' : { c: sel[0], t: sel[1] }; renderSetup(); };
+    el.appendChild(b);
+  };
+  mk('wk', `<img src="${pieceImg('w', 'k')}" alt="">`);
+  mk('wq', `<img src="${pieceImg('w', 'q')}" alt="">`);
+  mk('wr', `<img src="${pieceImg('w', 'r')}" alt="">`);
+  mk('wb', `<img src="${pieceImg('w', 'b')}" alt="">`);
+  mk('wn', `<img src="${pieceImg('w', 'n')}" alt="">`);
+  mk('wp', `<img src="${pieceImg('w', 'p')}" alt="">`);
+  mk('erase', '⌫', 'eraser');
+  mk('bk', `<img src="${pieceImg('b', 'k')}" alt="">`);
+  mk('bq', `<img src="${pieceImg('b', 'q')}" alt="">`);
+  mk('br', `<img src="${pieceImg('b', 'r')}" alt="">`);
+  mk('bb', `<img src="${pieceImg('b', 'b')}" alt="">`);
+  mk('bn', `<img src="${pieceImg('b', 'n')}" alt="">`);
+  mk('bp', `<img src="${pieceImg('b', 'p')}" alt="">`);
+})();
+
+$('btn-turn-w').onclick = () => { setup.turn = 'w'; renderSetup(); };
+$('btn-turn-b').onclick = () => { setup.turn = 'b'; renderSetup(); };
+
+function placeAt(b) {
+  if (setup.sel === 'erase' || !setup.sel) {
+    if (setup.sel === 'erase' || setup.board[b]) setup.board[b] = null;
+  } else {
+    if (setup.sel.t === 'k') {
+      // one king per side: remove the old one
+      for (let i = 0; i < 64; i++) {
+        const p = setup.board[i];
+        if (p && p.t === 'k' && p.c === setup.sel.c) setup.board[i] = null;
+      }
+    }
+    setup.board[b] = { c: setup.sel.c, t: setup.sel.t };
+  }
+  renderSetup();
+}
+
+$('btn-custom').onclick = () => {
+  if (setupMode || thinking) return;
+  gameId++;               // cancel any in-flight engine reply
+  thinking = false;
+  savedGame = {
+    state, history: [...history], sanHistory: [...sanHistory],
+    posCounts: { ...posCounts }, lastMove, gameOver, resultText,
+    selected, selMoves, hint, evalWhiteCp, evalMate, playerColor,
+  };
+  setupMode = true;
+  setup = { board: Array(64).fill(null), turn: playerColor, sel: null };
+  promoModal.classList.add('hidden');
+  renderSetup();
+};
+
+$('btn-cancel-custom').onclick = () => {
+  setupMode = false;
+  setup = null;
+  if (savedGame) {
+    ({ state, history, sanHistory, posCounts, lastMove, gameOver, resultText,
+       selected, selMoves, hint, evalWhiteCp, evalMate, playerColor } = savedGame);
+    savedGame = null;
+    render();
+  } else {
+    newGame();
+  }
+};
+
+$('btn-play-custom').onclick = () => {
+  if (!setupMode || !validateSetup().ok) return;
+  state = { board: setup.board, turn: setup.turn, castling: { K: 0, Q: 0, k: 0, q: 0 }, ep: -1, half: 0, full: 1 };
+  history = [state];
+  sanHistory = [];
+  posCounts = {};
+  rebuildCounts();
+  lastMove = null;
+  gameOver = false;
+  resultText = '';
+  selected = -1; selMoves = [];
+  hint = null;
+  evalWhiteCp = 0; evalMate = null;
+  setupMode = false;
+  setup = null;
+  savedGame = null;
+  render();
+  if (engineOn && state.turn !== playerColor) requestEngine();
+};
 
 function renderMoves() {
   movesEl.innerHTML = '';
@@ -246,7 +425,7 @@ async function requestEngine() {
 
 // best-move hint (highlight from/to squares; engine need not be on)
 $('btn-best').onclick = async () => {
-  if (gameOver || thinking) return;
+  if (setupMode || gameOver || thinking) return;
   thinking = true;
   render();
   const id = gameId;
@@ -272,6 +451,7 @@ $('btn-best').onclick = async () => {
 
 // engine toggle — off = move both sides yourself; on = resume its color
 $('btn-engine').onclick = () => {
+  if (setupMode) { engineOn = !engineOn; render(); return; } // applies from Play
   if (gameOver) return;
   gameId++;               // invalidate any in-flight engine reply
   thinking = false;
@@ -321,6 +501,12 @@ function selectAt(b) {
 let drag = null; // {from, startX, startY, active, ghost}
 
 boardEl.addEventListener('pointerdown', (e) => {
+  if (setupMode) {
+    if (e.button !== undefined && e.button !== 0) return;
+    const b = squareFromPoint(e.clientX, e.clientY);
+    if (b >= 0) placeAt(b); // click-to-place in custom setup
+    return;
+  }
   if (gameOver || thinking || pendingPromo) return;
   if (engineOn && state.turn !== playerColor) return; // engine's turn
   if (e.button !== undefined && e.button !== 0) return; // left button / touch only
@@ -435,6 +621,9 @@ addEventListener('keydown', (e) => {
 // ---------- buttons ----------
 function newGame() {
   gameId++;
+  setupMode = false;
+  setup = null;
+  savedGame = null;
   state = initialState();
   history = [state];
   sanHistory = [];
@@ -455,10 +644,14 @@ function newGame() {
   if (engineOn && state.turn !== playerColor) requestEngine();
 }
 $('btn-new').onclick = newGame;
-$('sel-color').onchange = newGame;
+$('sel-color').onchange = () => {
+  playerColor = $('sel-color').value;
+  if (setupMode) { renderSetup(); return; } // just switches color while setting up
+  newGame();
+};
 $('btn-flip').onclick = () => { orientation = orientation === 'w' ? 'b' : 'w'; render(); };
 $('btn-undo').onclick = () => {
-  if (thinking || sanHistory.length === 0) return;
+  if (setupMode || thinking || sanHistory.length === 0) return;
   gameId++;
   if (engineOn) {
     // pop until it's the player's turn again (undo engine + player move)
@@ -483,11 +676,11 @@ $('btn-undo').onclick = () => {
   render();
 };
 $('btn-resign').onclick = () => {
-  if (gameOver || thinking) return;
+  if (setupMode || gameOver || thinking) return;
   endGame(playerColor === 'w' ? '0-1' : '1-0', 'You resigned — Stockfish wins');
 };
 $('btn-draw').onclick = () => {
-  if (gameOver || thinking) return;
+  if (setupMode || gameOver || thinking) return;
   const playerEval = playerColor === 'w' ? evalWhiteCp : -evalWhiteCp;
   if (playerEval >= -50) endGame('1/2-1/2', 'Draw agreed');
   else {

@@ -45,6 +45,11 @@ promotion picker.
   manually; switch it back on anytime and it immediately resumes its color
   from the current position. Undo respects the mode (one half-move in manual,
   a full round vs the engine).
+- **✦ Custom Match** — empty board + piece palette: place any pieces, pick who
+  moves first, then **▶ Play**. Validates (one king per side, no pawns on
+  rank 1/8, side not to move can't be in check). The resulting position plays
+  with all the usual options (engine toggle, best move, eval, drag & drop…).
+  **✕ Cancel** restores the game you came from.
 
 ## API
 

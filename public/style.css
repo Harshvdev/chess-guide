@@ -160,6 +160,24 @@ body.dragging, body.dragging .sq { cursor: grabbing; }
   background: var(--panel2); color: var(--text); border: 1px solid rgba(255,255,255,.15);
   border-radius: 8px; padding: 8px; font-weight: 700; cursor: pointer; max-width: 110px;
 }
+/* ---------- custom setup ---------- */
+#setup-box {
+  display: flex; flex-direction: column; gap: 8px;
+  padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,.06);
+}
+#setup-title { font-size: 12px; font-weight: 800; letter-spacing: 1px; color: var(--muted); text-transform: uppercase; }
+#palette { display: grid; grid-template-columns: repeat(7, 1fr); gap: 5px; }
+.pal-btn {
+  background: var(--panel2); border: 2px solid transparent; border-radius: 7px;
+  padding: 3px; cursor: pointer; line-height: 0;
+}
+.pal-btn img { width: 100%; height: auto; display: block; pointer-events: none; }
+.pal-btn.sel { border-color: var(--accent); background: var(--dark); }
+.pal-btn.eraser { font-size: 17px; color: var(--muted); line-height: 1; align-self: center; text-align: center; padding: 6px 0; }
+#turn-row, #setup-actions { display: flex; gap: 8px; }
+#turn-row .btn, #setup-actions .btn { flex: 1; }
+#turn-row .btn.on { background: var(--dark); }
+#setup-msg { font-size: 12px; color: var(--muted); min-height: 16px; }
 #moves-box { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 #moves-header {
   padding: 8px 14px; font-size: 12px; font-weight: 800; letter-spacing: 1px;
