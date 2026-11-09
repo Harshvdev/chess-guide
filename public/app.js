@@ -199,8 +199,11 @@ function renderSetup() {
   $('btn-turn-b').classList.toggle('on', setup.turn === 'b');
 
   // validation
+  const loosePieces = setup.board.filter(Boolean).length;
   const v = validateSetup();
-  $('setup-msg').textContent = v.ok ? 'Ready — pick who moves first and press Play' : v.reason;
+  $('setup-msg').textContent = loosePieces >= 32
+    ? '32 pieces max — the engine can only handle so many'
+    : v.ok ? 'Ready — pick who moves first and press Play' : v.reason;
   $('btn-play-custom').disabled = !v.ok;
 
   // buttons: game controls frozen while setting up
@@ -263,6 +266,8 @@ $('btn-turn-b').onclick = () => { setup.turn = 'b'; renderSetup(); };
 function placeAt(b) {
   if (setup.sel === 'erase' || !setup.sel) {
     if (setup.sel === 'erase' || setup.board[b]) setup.board[b] = null;
+  } else if (!setup.board[b] && setup.board.filter(Boolean).length >= 32) {
+    // Stockfish crashes on >32 pieces — refuse to exceed the limit
   } else {
     if (setup.sel.t === 'k') {
       // one king per side: remove the old one
@@ -406,11 +411,11 @@ async function requestCoach(fenBefore, uci, fenAfter) {
     const res = await fetch('/api/coach', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ fenBefore, fenAfter, depth: 14 }),
+      body: JSON.stringify({ fenBefore, fenAfter, played: uci, depth: 14 }),
     });
     const data = await res.json();
     if (id !== gameId || !res.ok || data.error) return;
-    renderCoach(buildCoachNote({ fenBefore, playedUci: uci, fenAfter, top: data.top, after: data.after }));
+    renderCoach(buildCoachNote({ fenBefore, playedUci: uci, fenAfter, top: data.top, played: data.played, after: data.after }));
   } catch {
     if (id === gameId) $('coach-box').classList.add('hidden');
   }

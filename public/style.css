@@ -168,10 +168,14 @@ body.dragging, body.dragging .sq { cursor: grabbing; }
 #coach-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 #coach-chip { font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 5px; color: #fff; white-space: nowrap; }
 #coach-chip.best { background: var(--accent); }
+#coach-chip.elite { background: #86c25a; }
+#coach-chip.book { background: #7e9a6a; }
+#coach-chip.brilliant { background: #42b0d5; }
 #coach-chip.good { background: #6f9f4c; }
 #coach-chip.warn { background: var(--gold); color: #1a1a1a; }
 #coach-chip.bad { background: #e07840; }
 #coach-chip.blunder { background: var(--danger); }
+#coach-chip.miss { background: #8d6bd6; }
 #coach-chip.idle { background: var(--bg2); color: var(--muted); }
 #coach-why { background: none; border: none; color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer; padding: 2px 4px; }
 #coach-why:hover { color: var(--text); }

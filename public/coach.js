@@ -1,17 +1,20 @@
-// coach.js — turns Stockfish MultiPV analysis into a causal explanation.
+// coach.js — engine analysis → a human coach note (Chess.com Game Review style).
 // Input: { fenBefore, playedUci, fenAfter, top[5], after } from /api/coach.
-// Output: { verdict, tone, why, refute, best } — sentences + lines to render.
+// Output: { verdict, tone, why, refute, best } — verdict + causal reasons + lines.
 
 import {
-  fromFEN, matchUci, makeMove, toSAN, legalMoves, inCheck, findKing,
-  isAttacked, rowOf, colOf, sqName, opp,
+  fromFEN, matchUci, makeMove, toSAN, inCheck, findKing,
+  isAttacked, rowOf,
 } from './chess.js';
 
 const VAL = { p: 1, n: 3, b: 3, r: 5, q: 9, k: 0 };
-const CENTER = [27, 28, 35, 36, 19, 20, 43, 44]; // d4 e4 d5 e5 c4 c5 f4 f5
+const PIECE = { p: 'pawn', n: 'knight', b: 'bishop', r: 'rook', q: 'queen', k: 'king' };
+// center squares: d4 e4 d5 e5 c4 c5 f4 f5
+const CENTER = [35, 36, 27, 28, 34, 37, 26, 29];
+const BOOK_W = ['e4', 'd4', 'Nf3', 'c4'];
+const BOOK_B = ['e5', 'c5', 'c6', 'e6', 'd5', 'd6', 'Nf6'];
 
 function materialDiff(s) {
-  // White minus Black in centipawns
   let v = 0;
   for (const p of s.board) {
     if (!p) continue;
@@ -20,26 +23,29 @@ function materialDiff(s) {
   }
   return v;
 }
+function totalPieces(s) {
+  let n = 0;
+  for (const p of s.board) if (p && p.t !== 'k') n++;
+  return n;
+}
 
-/** Simulate a UCI PV from `fen`, returning SAN moves + per-ply walk. */
+/** Simulate a UCI PV from `fen`; returns SAN list + material swing (white perspective). */
 function simulate(fen, pvUci, maxPly = 8) {
   let s = fromFEN(fen);
   const moves = [];
+  const startMat = materialDiff(s);
   for (let i = 0; i < Math.min(maxPly, pvUci.length); i++) {
     const m = matchUci(s, pvUci[i]);
     if (!m) break;
-    const sans = toSAN(s, m);
-    const before = materialDiff(s);
+    moves.push(toSAN(s, m));
     s = makeMove(s, m);
-    moves.push({ san: sans, swing: materialDiff(s) - before, state: s });
   }
-  return { moves, finalState: s };
+  return { moves, finalState: s, netSwingWhite: materialDiff(s) - startMat };
 }
 
 function countAttackers(s, sq, by) {
-  // approximate: knight/king/pawn adjacency + slider rays until blocked
   let n = 0;
-  const r = rowOf(sq), c = colOf(sq);
+  const r = rowOf(sq), c = sq % 8;
   const inB = (rr, cc) => rr >= 0 && rr < 8 && cc >= 0 && cc < 8;
   const pr = by === 'w' ? r + 1 : r - 1;
   for (const dc of [-1, 1]) {
@@ -70,132 +76,221 @@ function countAttackers(s, sq, by) {
   return n;
 }
 
-function fmtEval(cp) {
-  const pawns = Math.abs(cp / 100).toFixed(1);
-  return `${pawns} pawn${pawns === '1.0' ? '' : 's'}`;
-}
-
-export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, after }) {
+export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: playedLineData, after }) {
   const before = fromFEN(fenBefore);
   const mover = before.turn;
-  const played = matchUci(before, playedUci);
+  const enemy = mover === 'w' ? 'b' : 'w';
+  const played = matchUci(before, playedUci); // the played move object
   if (!played || !top || !top.length)
     return { verdict: 'Coach', tone: 'idle', why: 'No analysis available.', refute: '', best: '' };
 
-  // evals from the mover's perspective (mate becomes a huge number)
+  const playedSan = toSAN(before, played);
+  const best = top[0];
+  const bestSim = best.pv ? simulate(fenBefore, best.pv.split(/\s+/), 6) : null;
+  const bestSan = bestSim?.moves[0] || best.move;
+
+  // evals from the mover's perspective; shorter mates score higher
   const toMover = (line) => {
     if (!line) return null;
-    if (line.mate !== null && line.mate !== undefined)
-      return (mover === 'w' ? line.mate : -line.mate) * 1e5;
+    if (line.mate !== null && line.mate !== undefined) {
+      const signed = mover === 'w' ? line.mate : -line.mate;
+      const mag = 1e5 - Math.abs(signed) * 100;
+      return signed > 0 ? mag : -mag;
+    }
     const cp = line.scoreCpWhite ?? 0;
     return mover === 'w' ? cp : -cp;
   };
-  const best = top[0];
-  const playedLine = top.find((l) => l.move === playedUci);
-  const bestEval = toMover(best);
-  // if the played move falls outside the top-5, don't fabricate an exact
-  // delta: use a conservative estimate (just below the worst top-5 line)
-  const playedOutsideTop5 = !playedLine;
-  const playedEval = playedLine
-    ? toMover(playedLine)
-    : toMover(top[top.length - 1]) - 50;
-  const delta = bestEval - playedEval;
-  const rank = playedLine ? top.indexOf(playedLine) + 1 : top.length + 1;
+  const matesMover = (line) =>
+    line && line.mate !== null && line.mate !== undefined &&
+    (line.mate > 0) === (mover === 'w');
 
-  // --- verdict band ---
+  const bestEval = toMover(best);
+  // server's dedicated search on this exact move (like-for-like eval), if provided
+  const playedLine = playedLineData || top.find((l) => l.move === playedUci);
+  const outsideTop5 = !top.some((l) => l.move === playedUci);
+  const playedEval = playedLine ? toMover(playedLine) : toMover(top[top.length - 1]) - 50;
+  const delta = bestEval - playedEval;
+  const rank = playedLine && top.some((l) => l.move === playedUci)
+    ? top.findIndex((l) => l.move === playedUci) + 1 : top.length + 1;
+
+  // --- mate situations first (never shown as "pawns") ---
+  const playedAlsoMates = playedLine && matesMover(playedLine) &&
+    Math.abs((playedLine.mate ?? 99)) <= Math.abs(best.mate ?? -99) + 2;
+  if (matesMover(best) && playedUci !== best.move && !playedAlsoMates) {
+    return {
+      verdict: 'Missed Win', tone: 'miss',
+      why: `You had mate in ${Math.abs(best.mate)}: ${bestSan}. Why didn't you take it?`,
+      refute: best.pv ? `Winning line: ${bestSim ? bestSim.moves.join(' ') : best.pv}` : '',
+      best: `Best was ${bestSan}.`,
+    };
+  }
+
+  // --- book moves (opening theory, close to best) ---
+  const bookList = mover === 'w' ? BOOK_W : BOOK_B;
+  const openingPhase = before.full <= 12;
+  if (openingPhase && bookList.includes(playedSan) && delta <= 100 && rank <= 5) {
+    let txt;
+    if (played.piece === 'p' && (played.to === 28 || played.to === 35 || played.to === 27 || played.to === 36))
+      txt = 'Book! Claims the center and keeps every option open.';
+    else if (played.piece === 'n')
+      txt = 'Book! Develops a key piece and eyes the center.';
+    else txt = 'Book! A staple of opening theory.';
+    return { verdict: 'Book!', tone: 'book', why: txt, refute: '', best: '' };
+  }
+
+  // --- verdict band (mover centipawns) ---
   let verdict, tone;
-  if (delta <= 5) { verdict = 'Best move'; tone = 'best'; }
-  else if (delta <= 15) { verdict = 'Good'; tone = 'good'; }
-  else if (delta < 40) { verdict = 'Inaccuracy'; tone = 'warn'; }
-  else if (delta < 100) { verdict = 'Mistake'; tone = 'bad'; }
+  if (delta <= 25) { verdict = 'Best move'; tone = 'best'; }
+  else if (delta <= 50) { verdict = 'Excellent'; tone = 'elite'; }
+  else if (delta <= 110) { verdict = 'Good'; tone = 'good'; }
+  else if (delta <= 190) { verdict = 'Inaccuracy'; tone = 'warn'; }
+  else if (delta <= 340) { verdict = 'Mistake'; tone = 'bad'; }
   else { verdict = 'Blunder'; tone = 'blunder'; }
 
-  // --- refutation (opponent's best reply line with what it wins) ---
+  // won-position override: never call technique noise a blunder — but only
+  // while the played move actually keeps the position won
+  if (Math.abs(bestEval) > 600 && verdict === 'Blunder') {
+    if (playedEval > 600) { verdict = 'Inaccuracy'; tone = 'warn'; }
+    else if (playedEval > 200) { verdict = 'Mistake'; tone = 'bad'; }
+  }
+
+  // --- brilliance: best move that sacrifices material and still holds ---
+  const afterState = fromFEN(fenAfter);
+  const matBefore = materialDiff(before) * (mover === 'w' ? 1 : -1);
+  const matAfter = materialDiff(afterState) * (mover === 'w' ? 1 : -1);
+  const materialDropped = matBefore - matAfter; // >0 means mover lost material on THIS move
+  const isSac = materialDropped >= 300 && delta <= 25;
+  if (isSac) { verdict = 'Brilliant!'; tone = 'brilliant'; }
+  if (rank === 1 && delta <= 25 && !isSac && verdict !== 'Brilliant!') {
+    // stays Best
+  }
+
+  // --- refutation: opponent's best line, NET material swing over the line ---
   let refute = '';
-  let refuteLoss = 0; // material + eval swing against the mover
-  let mateFollows = null;
+  let netLossCp = 0;
+  let mateAgainst = null;
   if (after && after.pv) {
     const sim = simulate(fenAfter, after.pv.split(/\s+/), 8);
-    refute = sim.moves.map((m) => m.san).join(' ');
-    for (const m of sim.moves) {
-      const swingMover = mover === 'w' ? -m.swing : m.swing;
-      if (swingMover <= -300) refuteLoss = Math.max(refuteLoss, -swingMover);
+    const swingMover = sim.netSwingWhite * (mover === 'w' ? 1 : -1);
+    if (swingMover < 0) netLossCp = -swingMover;
+    if (after.mate !== null && after.mate !== undefined &&
+        (after.mate > 0) === (enemy === 'w')) {
+      mateAgainst = Math.abs(after.mate);
+      refute = sim.moves.join(' '); // always show the mating line
     }
-    if (after.mate !== null && after.mate !== undefined) mateFollows = Math.abs(after.mate);
+    // only narrate a "loses material" mechanism on real engine-confirmed damage
+    if (!refute && netLossCp >= 250 && delta >= 100 && ['Inaccuracy', 'Mistake', 'Blunder'].includes(verdict)) {
+      refute = sim.moves.map((m) => m).join(' ');
+    }
   }
 
-  // --- best move + its concrete threat ---
-  let bestTxt = '';
-  if (best && best.pv) {
-    const sim = simulate(fenBefore, best.pv.split(/\s+/), 6);
-    const bestSan = sim.moves[0]?.san || best.move;
-    const threat = sim.moves[1]?.san || sim.moves[2]?.san || '';
-    bestTxt = `Best was ${bestSan}${threat ? ` — ${threat} follows` : ''}.`;
-  }
+  // if the played move delivers mate, say so proudly (even a quieter mate)
+  const playedDeliversMate = !!playedLine && matesMover(playedLine);
+  // mating slower than available ≠ praise: grade it Inaccuracy without celebrating
+  const playedMatesSlower = playedDeliversMate && matesMover(best) &&
+    playedUci !== best.move && Math.abs(playedLine.mate) > Math.abs(best.mate);
+  if (playedMatesSlower && verdict !== 'Blunder') { verdict = 'Inaccuracy'; tone = 'warn'; }
 
-  // --- static features of the played move (after the move) ---
-  const afterState = fromFEN(fenAfter);
+  // --- static features of the played move ---
   const features = [];
-  const enemy = opp(mover);
-  const destPiece = afterState.board[played.to];
-  const victim = before.board[played.to]; // captured piece, if any
+  const victim = before.board[played.to];
   const isCapture = !!victim || played.ep;
+  const piecesOnBoard = totalPieces(before);
 
-  if (played.castle) features.push('castles — the king tucks away safe');
-  if (destPiece && inCheck(afterState, enemy)) features.push(`gives check`);
+  if (played.castle) features.push('casts the king to safety');
   if (isCapture && victim) {
-    const defs = countAttackers(before, played.to, mover);
-    const atts = countAttackers(before, played.to, enemy);
-    if (atts <= defs) features.push(`wins the ${victim.t} on ${sqName(played.to)} — it just isn't defended enough`);
-    else features.push(`trades into a recapture situation — the ${victim.t} is protected`);
+    const recapture = countAttackers(afterState, played.to, enemy);
+    const defs = countAttackers(afterState, played.to, mover);
+    if (recapture === 0) features.push(`wins the ${PIECE[victim.t]} — nobody recaptures`);
+    else if (recapture <= defs) features.push(`wins a ${PIECE[victim.t]} — it's short of defenders`);
+    else features.push(`wins the ${PIECE[victim.t]}, but the recapture is coming`);
   }
+  const destPiece = afterState.board[played.to];
   if (destPiece) {
     const atts = countAttackers(afterState, played.to, enemy);
     const defs = countAttackers(afterState, played.to, mover);
     if (atts >= 1 && atts > defs && VAL[destPiece.t] >= 3)
       features.push(`lands where ${atts} enemy piece${atts > 1 ? 's' : ''} attack it${defs ? ` and only ${defs} defends` : ' entirely undefended'} — it hangs`);
   }
-  if (played.piece === 'n' || played.piece === 'b') {
-    const backRank = mover === 'w' ? 7 : 0;
-    if (rowOf(played.from) === backRank) features.push('brings a piece off the back rank into the game');
+  if ((played.piece === 'n' || played.piece === 'b') && rowOf(played.from) === (mover === 'w' ? 7 : 0))
+    features.push('brings a piece off the back rank into play');
+  // premature queen: out before the army is ready — chased with tempo
+  let prematureQueen = false;
+  if (played.piece === 'q' && before.full <= 12) {
+    const homeMinors = mover === 'w' ? [57, 62, 58, 61] : [1, 6, 2, 5];
+    const out = homeMinors.filter((i) => {
+      const p = before.board[i];
+      return !(p && p.c === mover && (p.t === 'n' || p.t === 'b'));
+    }).length;
+    if (out <= 1) prematureQueen = true;
   }
-  if (played.piece === 'p' && CENTER.includes(played.to))
-    features.push('claims the center');
-  if (played.piece === 'k' && !played.castle)
-    features.push('moves the king toward the center — risky while the center is open');
-  // rescues a threatened piece?
-  for (let i = 0; i < 64; i++) {
+  if (played.piece === 'p' && CENTER.includes(played.to)) features.push('claims the center');
+  if (played.piece === 'k' && !played.castle && piecesOnBoard > 12)
+    features.push('moves the king while the center is wide open — risky');
+  // rescues a threatened major/minor piece?
+  outer: for (let i = 0; i < 64; i++) {
     const p = before.board[i];
-    if (p && p.c === mover && isAttacked(before, i, enemy) && i !== played.from && i !== played.to) {
-      const r = rowOf(played.to), c = colOf(played.to);
-      const or = rowOf(i), oc = colOf(i);
-      const knightDist = (Math.abs(r - or) === 2 && Math.abs(c - oc) === 1)
-        || (Math.abs(r - or) === 1 && Math.abs(c - oc) === 2);
-      if (Math.abs(r - or) + Math.abs(c - oc) === 1 || knightDist)
-        features.push(`rescues the attacked ${p.t}`);
-    }
+    if (!p || p.c !== mover || VAL[p.t] < 3) continue;
+    if (i === played.from || i === played.to) continue;
+    if (!isAttacked(before, i, enemy)) continue;
+    const r = rowOf(played.to), c = played.to % 8;
+    const or = rowOf(i), oc = i % 8;
+    const kingDist = Math.abs(r - or) + Math.abs(c - oc) === 1;
+    const knightDist = (Math.abs(r - or) === 2 && Math.abs(c - oc) === 1)
+      || (Math.abs(r - or) === 1 && Math.abs(c - oc) === 2);
+    if (kingDist || knightDist) { features.push(`rescues the attacked ${PIECE[p.t]}`); break outer; }
+  }
+  if (!playedDeliversMate && inCheck(afterState, enemy)) features.push('gives check');
+
+  // --- best-move threat, built from the tactic itself ---
+  let bestTxt = '';
+  if (rank > 1 && delta > 25) {
+    const bestMove = matchUci(before, best.move);
+    const bestVictim = bestMove ? before.board[bestMove.to] : null;
+    const bestSwing = bestSim ? Math.abs(bestSim.netSwingWhite * (mover === 'w' ? 1 : -1)) : 0;
+    if (bestVictim && bestSwing >= 200)
+      bestTxt = `Best was ${bestSan} — it wins the ${PIECE[bestVictim.t]} on ${bestMove ? squareName(bestMove.to) : '?'}.`;
+    else if (bestMove && bestSim && bestSim.moves.length >= 2)
+      bestTxt = `Best was ${bestSan} — ${bestSim.moves[1]} follows.`;
+    else bestTxt = `Best was ${bestSan}.`;
+    if (outsideTop5) bestTxt = `Not among the five best tries — ${bestTxt.charAt(0).toLowerCase()}${bestTxt.slice(1)}`;
   }
 
-  // --- compose the note ---
-  const why = [];
-  if (mateFollows) {
-    why.push(`Mate in ${mateFollows} follows: ${refute}.`);
-  } else if (refuteLoss >= 300) {
-    why.push(`It loses material right away: ${refute} — down ~${fmtEval(refuteLoss, null)} for nothing.`);
+  // --- compose why (causal language only — no pawn figures, no machine talk) ---
+  const whyParts = [];
+  if (prematureQueen) {
+    verdict = 'Inaccuracy'; tone = 'warn';
+    const chase = after && after.pv ? (simulate(fenAfter, after.pv.split(/\s+/), 2).moves[0] || '') : '';
+    whyParts.push(`The queen is out before your pieces are ready${chase ? ` — ${chase} will chase it with tempo` : ' and simply gets chased around the board'}.`);
   }
-  if (delta > 0) {
-    const miss = playedOutsideTop5 ? 'not even among the top 5 moves' : 'worse than the best option';
-    why.push(`Engine-wise it's ${miss}, about ${fmtEval(delta)} behind.`);
+  if (playedDeliversMate && playedMatesSlower) {
+    whyParts.push(`Still mate — but the fast kill was just there: mate in ${Math.abs(best.mate)} with ${bestSan}.`);
+  } else if (playedDeliversMate) {
+    whyParts.push(`Mate in ${Math.abs(playedLine.mate)} — ${playedSan}, you end it here.`);
+  } else if (mateAgainst) {
+    whyParts.push(`Mate in ${mateAgainst} follows: ${refute}.`);
+  } else if (netLossCp >= 250 && delta >= 100 && refute) {
+    whyParts.push(`${refute} — you come out down material for the trouble.`);
   }
-  if (features.length) why.push(features.join('; ') + '.');
-  if (!why.length) why.push('No concrete issue — the line simply flows a little worse without a tactical reason.');
+  if (features.length) whyParts.push(features.join('; ') + '.');
+  if (!whyParts.length) {
+    if (tone === 'best' || tone === 'book' || tone === 'elite' || tone === 'good')
+      whyParts.push('A perfectly sensible plan for this position.');
+    else if (tone === 'warn' || tone === 'bad')
+      whyParts.push('No single tactical point — the move just quietly gives up the edge.');
+    else whyParts.push('The move hands your opponent a real pull.');
+  }
 
   return {
     verdict, tone,
-    why: why.join(' '),
-    refute: refute ? `Refutation: ${refute}` : '',
+    why: whyParts.join(' '),
+    refute: refute && delta >= 100 ? `Punishment: ${refute}` : '',
     best: bestTxt,
     delta: Math.round(delta),
     rank,
   };
+}
+
+function squareName(i) {
+  return 'abcdefgh'[i % 8] + (8 - rowOf(i));
 }

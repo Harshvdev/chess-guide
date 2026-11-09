@@ -10,6 +10,28 @@ const STOCKFISH =
   path.resolve(import.meta.dir, "stockfish/stockfish-linux-x86-64-universal");
 const PUBLIC_DIR = path.resolve(import.meta.dir, "public");
 
+/** Lightweight FEN sanity check — FENs that crash Stockfish must never reach it. */
+function fenOk(fen: string): boolean {
+  const parts = fen.trim().split(/\s+/);
+  if (parts.length < 2) return false;
+  const rows = parts[0].split("/");
+  if (rows.length !== 8) return false;
+  let pieces = 0, wk = 0, bk = 0;
+  for (const row of rows) {
+    let files = 0;
+    for (const ch of row) {
+      if (ch >= "1" && ch <= "8") { files += Number(ch); continue; }
+      if (!"pnbrqkPNBRQK".includes(ch)) return false;
+      files++; pieces++;
+      if (ch === "K") wk++;
+      if (ch === "k") bk++;
+    }
+    if (files !== 8) return false;
+  }
+  return pieces <= 32 && wk === 1 && bk === 1 &&
+    (parts[1] === "w" || parts[1] === "b");
+}
+
 const MIME: Record<string, string> = {
   ".html": "text/html",
   ".js": "text/javascript",
@@ -34,11 +56,19 @@ class Stockfish {
   private buffer = "";
   private queue: Promise<void> = Promise.resolve();
   private lineWaiters: Array<(line: string) => void> = [];
+  private pendingRejects = new Set<(e: Error) => void>();
   name = "Stockfish (starting...)";
   ready = false;
 
   constructor() {
     this.start();
+  }
+
+  /** Fail every pending waiter (engine died) so callers never hang forever. */
+  private failAll(why: string) {
+    const rej = [...this.pendingRejects];
+    this.pendingRejects.clear();
+    for (const r of rej) r(new Error(why));
   }
 
   start() {
@@ -51,7 +81,8 @@ class Stockfish {
     this.proc.on("exit", (code) => {
       console.error(`[stockfish] exited (code ${code}), restarting in 2s`);
       this.ready = false;
-      setTimeout(() => this.start(), 2000);
+      this.failAll("engine died (possibly an invalid position)");
+      setTimeout(() => this.start(), 1500);
     });
     this.proc.stdout.on("data", (chunk: string) => {
       this.buffer += chunk;
@@ -75,7 +106,8 @@ class Stockfish {
   }
 
   private readUntil(pred: (line: string) => boolean, info?: Info, onInfo?: (line: string) => void): Promise<string> {
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
+      this.pendingRejects.add(reject);
       const onLine = (line: string) => {
         onInfo?.(line);
         if (line.startsWith("info depth")) {
@@ -89,11 +121,24 @@ class Stockfish {
           const pvIdx = line.indexOf(" pv ");
           if (pvIdx >= 0 && info) info.pv = line.slice(pvIdx + 4).trim();
         }
-        if (pred(line)) resolve(line);
+        if (pred(line)) { this.pendingRejects.delete(reject); resolve(line); }
         else this.lineWaiters.push(onLine);
       };
       this.lineWaiters.push(onLine);
     });
+  }
+
+  /** Run one queued engine task with a hard timeout so a dead engine can't wedge the queue. */
+  private run<T>(task: () => Promise<T>, timeoutMs = 45_000): Promise<T> {
+    const guarded = () =>
+      Promise.race([
+        task(),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("engine timeout")), timeoutMs)),
+      ]);
+    const run = this.queue.then(guarded, guarded);
+    this.queue = run.then(() => {}, () => {});
+    return run;
   }
 
   private async init() {
@@ -119,8 +164,9 @@ class Stockfish {
     }
   }
 
-  /** MultiPV analysis: top-N lines from `fen`, deepest info per line (white perspective). */
-  analyze(fen: string, depth = 16, multipv = 5): Promise<Array<{
+  /** MultiPV analysis: top-N lines from `fen`, deepest info per line (white perspective).
+   *  With `onlyMove`, searches just that UCI move (its true eval, for moves outside top-N). */
+  analyze(fen: string, depth = 16, multipv = 5, onlyMove?: string): Promise<Array<{
     move: string; ponder: string | null; scoreCpWhite: number | null;
     mate: number | null; depth: number; pv: string;
   }>> {
@@ -146,7 +192,7 @@ class Stockfish {
       };
       this.send(`setoption name MultiPV value ${multipv}`);
       this.send(`position fen ${fen}`);
-      this.send(`go depth ${depth}`);
+      this.send(`go depth ${depth}${onlyMove ? ` searchmoves ${onlyMove}` : ""}`);
       const bestLine = await this.readUntil((l) => l.startsWith("bestmove"), undefined, collect);
       const parts = bestLine.split(/\s+/);
       const bestmove = parts[1] || "";
@@ -165,9 +211,7 @@ class Stockfish {
       }
       return out;
     };
-    const run = this.queue.then(task, task);
-    this.queue = run.then(() => {}, () => {});
-    return run;
+    return this.run(task);
   }
 
   /** Returns bestmove + eval (white perspective). */
@@ -195,10 +239,7 @@ class Stockfish {
       if (mate !== null && !sideToMoveWhite) mate = -mate;
       return { bestmove, ponder, scoreCpWhite, mate, depth: info.depth, pv: info.pv };
     };
-    // Serialize: run at most one engine search at a time.
-    const run = this.queue.then(task, task);
-    this.queue = run.then(() => {}, () => {});
-    return run;
+    return this.run(task, 10_000);
   }
 }
 
@@ -233,20 +274,30 @@ Bun.serve({
 
     if (req.method === "POST" && url.pathname === "/api/coach") {
       try {
-        const body = (await req.json()) as { fenBefore?: string; fenAfter?: string; depth?: number };
+        const body = (await req.json()) as { fenBefore?: string; fenAfter?: string; played?: string; depth?: number };
         const fenBefore = String(body.fenBefore || "").trim();
         const fenAfter = String(body.fenAfter || "").trim();
+        const played = String(body.played || "").trim();
         if (!fenBefore || !fenAfter)
           return Response.json({ error: "fenBefore and fenAfter required" }, { status: 400 });
         if (!engine.ready)
           return Response.json({ error: "engine warming up" }, { status: 503 });
+        if (!fenOk(fenBefore) || !fenOk(fenAfter))
+          return Response.json({ error: "invalid FEN" }, { status: 400 });
         const depth = Math.min(20, Math.max(10, Number(body.depth) || 16));
         const t0 = performance.now();
         // search BEFORE the move for the top-5 (your move's rank), and AFTER
         // for the opponent's best continuation (the refutation / the proof).
         const top = await engine.analyze(fenBefore, depth, 5);
+        // if the played move falls outside the top-5, score it like-for-like
+        // with a dedicated search on that exact move
+        let playedLine = top.find((l) => l.move === played) ?? null;
+        if (!playedLine && played) {
+          const extra = await engine.analyze(fenBefore, depth, 1, played);
+          playedLine = extra[0] ?? null;
+        }
         const after = await engine.analyze(fenAfter, depth, 2);
-        return Response.json({ top, after: after[0] ?? null, ms: Math.round(performance.now() - t0) });
+        return Response.json({ top, played: playedLine, after: after[0] ?? null, ms: Math.round(performance.now() - t0) });
       } catch (e) {
         console.error("[api] coach error:", e);
         return Response.json({ error: "engine error" }, { status: 500 });
@@ -257,8 +308,8 @@ Bun.serve({
       try {
         const body = (await req.json()) as { fen?: string; movetime?: number };
         const fen = body.fen ? String(body.fen).trim() : "";
-        if (!fen || fen.split(/\s+/).length < 2)
-          return Response.json({ error: "fen required" }, { status: 400 });
+        if (!fenOk(fen))
+          return Response.json({ error: "fen required or invalid" }, { status: 400 });
         if (!engine.ready)
           return Response.json({ error: "engine warming up" }, { status: 503 });
         const movetime = Math.min(5000, Math.max(50, Number(body.movetime) || 700));
