@@ -1,5 +1,7 @@
-// server.ts — fast Bun server with a persistent Stockfish process.
-// Stockfish is spawned once and reused for every move (no per-request fork).
+// server.ts — fast Bun server with two persistent Stockfish processes:
+// the opponent (ELO-limited gameplay) and the coach (always max strength,
+// analysis + best-move hints). Keeping them separate means gameplay latency
+// never waits behind analysis, and hints never fight for the game process.
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
@@ -61,7 +63,12 @@ class Stockfish {
   ready = false;
   oppElo = 3190; // opponent strength dial; the coach always analyzes at max
 
-  constructor() {
+  private label: string;
+  private threads: number;
+
+  constructor(label = "engine", threads?: number) {
+    this.label = label;
+    this.threads = threads ?? Math.max(1, os.cpus().length);
     this.start();
   }
 
@@ -102,7 +109,7 @@ class Stockfish {
       if (process.env.DEBUG) process.stderr.write(`[sf stderr] ${d}`);
     });
     this.proc.on("exit", (code) => {
-      console.error(`[stockfish] exited (code ${code}), restarting in 2s`);
+      console.error(`[stockfish:${this.label}] exited (code ${code}), restarting in 1.5s`);
       this.ready = false;
       this.failAll("engine died (possibly an invalid position)");
       setTimeout(() => this.start(), 1500);
@@ -166,7 +173,7 @@ class Stockfish {
 
   private async init() {
     try {
-      const threads = Math.max(1, os.cpus().length);
+      const threads = this.threads;
       const hash = 256; // MB
       this.send("uci");
       await this.readUntil((l) => l === "uciok");
@@ -180,9 +187,9 @@ class Stockfish {
       this.send("isready");
       await this.readUntil((l) => l === "readyok");
       this.ready = true;
-      console.log(`[stockfish] ready (${this.name}, threads=${threads}, hash=${hash}MB, elo=3190)`);
+      console.log(`[stockfish:${this.label}] ready (${this.name}, threads=${threads}, hash=${hash}MB)`);
     } catch (e) {
-      console.error("[stockfish] init error:", e);
+      console.error(`[stockfish:${this.label}] init error:`, e);
     }
   }
 
@@ -267,7 +274,15 @@ class Stockfish {
   }
 }
 
-const engine = new Stockfish();
+// Two processes sharing the machine: gameplay latency can never wait on analysis.
+const totalCores = Math.max(2, os.cpus().length);
+const gameThreads = Math.max(2, Math.ceil(totalCores / 2));
+const coachThreads = Math.max(2, totalCores - gameThreads);
+const engine = new Stockfish("opponent", gameThreads);      // ELO-limited gameplay
+const coachEngine = new Stockfish("coach", coachThreads);   // permanent max-strength analysis
+
+// deterministic best-move hints: same position always answers the same move
+const hintCache = new Map<string, { bestmove: string; ponder: string | null; depth: number }>();
 
 // ---------------------------------------------------------------------------
 // HTTP server (Bun.serve — fast, zero-dependency)
@@ -314,7 +329,7 @@ Bun.serve({
         const played = String(body.played || "").trim();
         if (!fenBefore || !fenAfter)
           return Response.json({ error: "fenBefore and fenAfter required" }, { status: 400 });
-        if (!engine.ready)
+        if (!coachEngine.ready)
           return Response.json({ error: "engine warming up" }, { status: 503 });
         if (!fenOk(fenBefore) || !fenOk(fenAfter))
           return Response.json({ error: "invalid FEN" }, { status: 400 });
@@ -322,18 +337,44 @@ Bun.serve({
         const t0 = performance.now();
         // search BEFORE the move for the top-5 (your move's rank), and AFTER
         // for the opponent's best continuation (the refutation / the proof).
-        const top = await engine.analyze(fenBefore, depth, 5);
+        const top = await coachEngine.analyze(fenBefore, depth, 5);
         // if the played move falls outside the top-5, score it like-for-like
         // with a dedicated search on that exact move
         let playedLine = top.find((l) => l.move === played) ?? null;
         if (!playedLine && played) {
-          const extra = await engine.analyze(fenBefore, depth, 1, played);
+          const extra = await coachEngine.analyze(fenBefore, depth, 1, played);
           playedLine = extra[0] ?? null;
         }
-        const after = await engine.analyze(fenAfter, depth, 2);
+        const after = await coachEngine.analyze(fenAfter, depth, 2);
         return Response.json({ top, played: playedLine, after: after[0] ?? null, ms: Math.round(performance.now() - t0) });
       } catch (e) {
         console.error("[api] coach error:", e);
+        return Response.json({ error: "engine error" }, { status: 500 });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/hint") {
+      try {
+        const body = (await req.json()) as { fen?: string };
+        const fen = body.fen ? String(body.fen).trim() : "";
+        if (!fenOk(fen))
+          return Response.json({ error: "fen required or invalid" }, { status: 400 });
+        if (!coachEngine.ready)
+          return Response.json({ error: "engine warming up" }, { status: 503 });
+        // fixed-depth search (same work every call) + per-position cache =>
+        // the same board always yields the same hint, instantly on repeats
+        const cached = hintCache.get(fen);
+        if (cached) return Response.json({ ...cached, cached: true });
+        if (hintCache.size > 500) hintCache.clear();
+        const t0 = performance.now();
+        const lines = await coachEngine.analyze(fen, 18, 1);
+        const line = lines[0];
+        if (!line) return Response.json({ error: "analysis failed" }, { status: 503 });
+        const ans = { bestmove: line.move, ponder: line.ponder, depth: line.depth };
+        hintCache.set(fen, ans);
+        return Response.json({ ...ans, ms: Math.round(performance.now() - t0) });
+      } catch (e) {
+        console.error("[api] hint error:", e);
         return Response.json({ error: "engine error" }, { status: 500 });
       }
     }

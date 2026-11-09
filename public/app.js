@@ -497,11 +497,16 @@ $('btn-best').onclick = async () => {
   render();
   const id = gameId;
   try {
-    const data = await askEngine(toFEN(state), 500);
+    // deterministic hints from the coach process: fixed depth + per-position
+    // cache, so the same position always answers the same move
+    const res = await fetch('/api/hint', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ fen: toFEN(state) }),
+    });
+    const data = await res.json();
     if (id !== gameId) { thinking = false; render(); return; }
-    evalWhiteCp = data.scoreCpWhite ?? 0;
-    evalMate = data.mate ?? null;
-    engineInfoEl.textContent = `Engine: ${data.depth ? 'depth ' + data.depth : 'ready'} · ${data.ms ?? '?'}ms`;
+    if (!res.ok || !data.bestmove) throw new Error(data.error || 'hint failed');
     const m = matchUci(state, data.bestmove);
     thinking = false;
     if (m) {
