@@ -1,0 +1,217 @@
+/* Chess.com-style theme — dark slate + green/cream board. No scroll, fits viewport. */
+:root {
+  --bg: #312e2b;
+  --bg2: #272421;
+  --panel: #262421;
+  --panel2: #2e2b28;
+  --light: #eeeed2;
+  --dark: #769656;
+  --dark-sel: #baca2b;
+  --accent: #81b64c;
+  --accent-d: #5d9947;
+  --gold: #f0c040;
+  --text: #ffffff;
+  --muted: #b5b0aa;
+  --danger: #e05d44;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { height: 100%; }
+html { overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  overflow: hidden;
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  -webkit-font-smoothing: antialiased;
+}
+
+.btn {
+  background: var(--panel2); color: var(--text);
+  border: none; border-bottom: 3px solid rgba(0,0,0,.35);
+  border-radius: 8px; padding: 8px 14px;
+  font-size: 14px; font-weight: 700; cursor: pointer;
+  transition: filter .12s, transform .05s;
+}
+.btn:hover { filter: brightness(1.15); }
+.btn:active { transform: translateY(1px); border-bottom-width: 1px; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn.primary { background: var(--accent); }
+.btn.ghost { background: transparent; border: 1px solid rgba(255,255,255,.18); border-bottom: 3px solid rgba(0,0,0,.2); }
+.btn.danger { background: #4a3530; }
+
+/* ---------- layout: panel left, board right ---------- */
+#layout {
+  flex: 1 1 auto; min-height: 0;
+  display: grid;
+  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-areas: "panel board";
+  gap: 16px;
+  padding: 10px 14px;
+  max-width: 1500px; width: 100%; margin: 0 auto;
+}
+#board-col { grid-area: board; display: flex; gap: 10px; align-items: stretch; min-height: 0; min-width: 0; }
+#panel { grid-area: panel; }
+#board-area {
+  flex: 1 1 auto; min-width: 0; min-height: 0;
+  display: flex; flex-direction: column;
+  justify-content: center; align-items: center;
+}
+#board-wrap {
+  flex: 0 1 auto; min-height: 0;
+  display: flex; align-items: center; justify-content: center;
+}
+#board {
+  /* height-limited, then by the column beside the panel */
+  width: min(calc(100dvh - 20px), calc(100vw - 500px), 1000px);
+  aspect-ratio: 1;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  grid-template-rows: repeat(8, 1fr);
+  border-radius: 8px;
+  overflow: hidden;
+  box-shadow: 0 8px 30px rgba(0,0,0,.45);
+  user-select: none;
+  touch-action: none; /* allow touch drag-and-drop on the board */
+  container-type: inline-size;
+}
+body.dragging, body.dragging .sq { cursor: grabbing; }
+
+/* eval bar */
+#eval-wrap { width: 26px; display: flex; flex-direction: column; gap: 6px; align-items: center; }
+#eval-bar { width: 18px; flex: 1; background: #1a1a1a; border-radius: 4px; overflow: hidden; position: relative; display: flex; flex-direction: column; justify-content: flex-end; }
+#eval-fill { background: #f8f8f8; transition: height .5s ease; height: 50%; width: 100%; }
+#eval-num { font-size: 11px; font-weight: 700; color: var(--muted); }
+
+/* ---------- names in the strip between the eval bar and the board ---------- */
+#name-col {
+  width: 96px; flex: 0 0 96px;
+  display: flex; flex-direction: column; justify-content: space-between;
+  padding: 2px 0;
+}
+.name-chip {
+  display: flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  font-size: 11px; font-weight: 700; color: var(--muted);
+  line-height: 1.3;
+}
+.elo {
+  background: var(--bg2); color: var(--gold); font-size: 10px; font-weight: 800;
+  padding: 1px 6px; border-radius: 4px; letter-spacing: .4px;
+}
+
+/* ---------- squares & pieces (Chess.com images) ---------- */
+.sq {
+  position: relative; display: flex; align-items: center; justify-content: center;
+  line-height: 1;
+}
+.sq.light { background: var(--light); }
+.sq.dark { background: var(--dark); }
+.sq.sel { background: var(--dark-sel); }
+.sq.last { box-shadow: inset 0 0 0 100px rgba(205, 210, 106, .55); }
+.sq.hint { box-shadow: inset 0 0 0 100px rgba(240, 192, 64, .55); }
+.sq.check { box-shadow: inset 0 0 0 100px rgba(230, 46, 46, .55); }
+.piece-img {
+  width: 94%; height: 94%;
+  object-fit: contain;
+  z-index: 2; pointer-events: none;
+  -webkit-user-drag: none;
+  user-select: none;
+}
+/* Chess.com legal-move indicators */
+.sq .dot {
+  position: absolute; width: 33%; height: 33%; border-radius: 50%;
+  background: rgba(26, 78, 38, .38); z-index: 1; pointer-events: none;
+}
+.sq .ring {
+  position: absolute; inset: 1%; border-radius: 50%; z-index: 1; pointer-events: none;
+  border: max(5px, .7cqw) solid rgba(26, 78, 38, .42);
+}
+/* square under the dragged piece */
+.sq.drop-hover { box-shadow: inset 0 0 0 100px rgba(255, 255, 255, .22); }
+/* floating piece that follows the pointer while dragging */
+.drag-ghost {
+  position: fixed; z-index: 100;
+  pointer-events: none;
+  object-fit: contain;
+  filter: drop-shadow(0 6px 8px rgba(0,0,0,.45));
+}
+/* coordinate labels */
+.coord { position: absolute; font-size: 1.5cqw; font-weight: 700; z-index: 3; pointer-events: none; }
+
+/* ---------- side panel ---------- */
+#panel {
+  background: var(--panel); border-radius: 12px;
+  display: flex; flex-direction: column; min-height: 0; overflow: hidden;
+}
+#status-banner {
+  padding: 12px 14px; font-weight: 800; font-size: 16px;
+  background: var(--panel2); border-bottom: 1px solid rgba(255,255,255,.06);
+}
+#status-banner.idle { color: var(--muted); }
+#status-banner.win { color: var(--accent); }
+#status-banner.loss { color: var(--danger); }
+#status-banner.draw { color: var(--muted); }
+#controls, #controls2 { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid rgba(255,255,255,.06); }
+#controls2 { border-bottom: 1px solid rgba(255,255,255,.06); padding-top: 0; }
+#controls .btn, #controls2 .btn { flex: 1; }
+#sel-color {
+  background: var(--panel2); color: var(--text); border: 1px solid rgba(255,255,255,.15);
+  border-radius: 8px; padding: 8px; font-weight: 700; cursor: pointer; max-width: 110px;
+}
+#moves-box { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+#moves-header {
+  padding: 8px 14px; font-size: 12px; font-weight: 800; letter-spacing: 1px;
+  color: var(--muted); text-transform: uppercase;
+}
+#moves {
+  flex: 1 1 auto; min-height: 0; overflow-y: auto;
+  padding: 0 8px 8px; display: grid; grid-template-columns: 40px 1fr 1fr; gap: 2px 6px;
+  align-content: start; font-size: 14px;
+}
+#moves .num { color: var(--muted); text-align: right; padding: 3px 4px; font-weight: 700; }
+#moves .mv { padding: 3px 8px; border-radius: 6px; font-weight: 600; }
+#moves .mv.cur { background: rgba(129,182,76,.35); }
+#thinking { padding: 8px 14px; color: var(--muted); font-size: 13px; display: flex; gap: 8px; align-items: center; }
+.spinner {
+  width: 14px; height: 14px; border-radius: 50%; flex: 0 0 14px;
+  border: 2px solid rgba(255,255,255,.25); border-top-color: var(--accent);
+  animation: spin .7s linear infinite;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.hidden { display: none !important; }
+#engine-info { padding: 6px 14px; font-size: 11px; color: var(--muted); }
+
+/* ---------- promotion modal ---------- */
+#promo-modal {
+  position: fixed; inset: 0; background: rgba(0,0,0,.55);
+  display: flex; align-items: center; justify-content: center; z-index: 50;
+}
+.promo-card { background: var(--panel2); padding: 18px; border-radius: 12px; text-align: center; }
+.promo-title { font-weight: 800; margin-bottom: 10px; }
+#promo-options { display: flex; gap: 8px; }
+#promo-options button {
+  width: 64px; height: 64px; cursor: pointer; padding: 4px;
+  background: var(--light); border: none; border-radius: 8px;
+}
+#promo-options button:hover { background: var(--dark); }
+.promo-img { width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
+
+/* ---------- responsive: board on top, panel below ---------- */
+@media (max-width: 860px) {
+  #layout {
+    grid-template-columns: 1fr;
+    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-areas: "board" "panel";
+    gap: 8px; padding: 8px;
+  }
+  #board { width: min(96vw, calc(100dvh - 260px)); }
+  #name-col { display: none; } /* names live in the side strip on desktop; hidden on small screens */
+  #panel { max-height: 34dvh; }
+  #moves { max-height: 18dvh; }
+}
+@media (max-width: 480px) {
+  .btn { padding: 7px 10px; font-size: 13px; }
+  #sel-color { max-width: 92px; }
+}

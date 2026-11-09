@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Crouton Chess — Play Stockfish</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="layout">
+  <!-- Side panel (left) -->
+  <aside id="panel">
+    <div id="status-banner" class="idle">Your move</div>
+    <div id="controls">
+      <button id="btn-new" class="btn primary">+ New game</button>
+      <button id="btn-flip" class="btn ghost" title="Flip board">⇅</button>
+      <button id="btn-undo" class="btn ghost" title="Take back a move">↩</button>
+    </div>
+    <div id="controls">
+      <button id="btn-best" class="btn">💡 Best move</button>
+      <button id="btn-engine" class="btn">⏸ Engine: ON</button>
+    </div>
+    <div id="controls2">
+      <button id="btn-resign" class="btn danger">🏳 Resign</button>
+      <button id="btn-draw" class="btn">½ Offer draw</button>
+      <select id="sel-color" title="Play as">
+        <option value="w">Play White</option>
+        <option value="b">Play Black</option>
+      </select>
+    </div>
+    <div id="moves-box">
+      <div id="moves-header">Moves</div>
+      <div id="moves"></div>
+    </div>
+    <div id="thinking" class="hidden"><span class="spinner"></span> Stockfish is thinking…</div>
+    <div id="engine-info">Engine: connecting…</div>
+  </aside>
+
+  <!-- Board column (right) -->
+  <section id="board-col">
+    <div id="eval-wrap">
+      <div id="eval-bar"><div id="eval-fill"></div></div>
+      <div id="eval-num">0.0</div>
+    </div>
+    <div id="name-col">
+      <div class="name-chip" id="card-top"><span id="avatar-top">🤖</span> <span id="name-top">Stockfish</span> <span class="elo" id="elo-top">3190</span></div>
+      <div class="name-chip" id="card-bottom"><span id="avatar-bottom">♔</span> <span id="name-bottom">You</span> <span class="elo" id="you-color">White</span></div>
+    </div>
+    <div id="board-area">
+      <div id="board-wrap">
+        <div id="board"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Promotion picker -->
+<div id="promo-modal" class="hidden">
+  <div class="promo-card">
+    <div class="promo-title">Promote to</div>
+    <div id="promo-options"></div>
+  </div>
+</div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>

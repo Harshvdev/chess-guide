@@ -1,0 +1,208 @@
+// server.ts — fast Bun server with a persistent Stockfish process.
+// Stockfish is spawned once and reused for every move (no per-request fork).
+import { spawn } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
+
+const PORT = Number(process.env.PORT || 3000);
+const STOCKFISH =
+  process.env.STOCKFISH_PATH ||
+  path.resolve(import.meta.dir, "stockfish/stockfish-linux-x86-64-universal");
+const PUBLIC_DIR = path.resolve(import.meta.dir, "public");
+
+const MIME: Record<string, string> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".wasm": "application/wasm",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+};
+
+// ---------------------------------------------------------------------------
+// Persistent Stockfish (UCI) client
+// ---------------------------------------------------------------------------
+// All requests are serialized through a queue so concurrent clients never
+// interleave commands on the single engine process.
+
+type Info = { scoreCp: number | null; mate: number | null; depth: number; pv: string };
+
+class Stockfish {
+  private proc: ReturnType<typeof spawn> | null = null;
+  private buffer = "";
+  private queue: Promise<void> = Promise.resolve();
+  private lineWaiters: Array<(line: string) => void> = [];
+  name = "Stockfish (starting...)";
+  ready = false;
+
+  constructor() {
+    this.start();
+  }
+
+  start() {
+    this.ready = false;
+    this.proc = spawn(STOCKFISH, [], { stdio: ["pipe", "pipe", "pipe"] });
+    this.proc.stdout.setEncoding("utf8");
+    this.proc.stderr.on("data", (d: Buffer) => {
+      if (process.env.DEBUG) process.stderr.write(`[sf stderr] ${d}`);
+    });
+    this.proc.on("exit", (code) => {
+      console.error(`[stockfish] exited (code ${code}), restarting in 2s`);
+      this.ready = false;
+      setTimeout(() => this.start(), 2000);
+    });
+    this.proc.stdout.on("data", (chunk: string) => {
+      this.buffer += chunk;
+      let nl: number;
+      while ((nl = this.buffer.indexOf("\n")) >= 0) {
+        const line = this.buffer.slice(0, nl).trim();
+        this.buffer = this.buffer.slice(nl + 1);
+        if (!line) continue;
+        if (line.startsWith("id name")) this.name = line.slice(7).trim();
+        // broadcast to all waiting line readers
+        const waiters = this.lineWaiters;
+        this.lineWaiters = [];
+        for (const w of waiters) w(line);
+      }
+    });
+    this.init();
+  }
+
+  private send(cmd: string) {
+    this.proc?.stdin.write(cmd + "\n");
+  }
+
+  private readUntil(pred: (line: string) => boolean, info?: Info): Promise<string> {
+    return new Promise((resolve) => {
+      const onLine = (line: string) => {
+        if (line.startsWith("info depth")) {
+          const m = line.match(/score (cp|mate) (-?\d+)/);
+          if (m && info) {
+            if (m[1] === "cp") { info.scoreCp = Number(m[2]); info.mate = null; }
+            else { info.mate = Number(m[2]); }
+          }
+          const dm = line.match(/depth (\d+)/);
+          if (dm && info) info.depth = Number(dm[1]);
+          const pvIdx = line.indexOf(" pv ");
+          if (pvIdx >= 0 && info) info.pv = line.slice(pvIdx + 4).trim();
+        }
+        if (pred(line)) resolve(line);
+        else this.lineWaiters.push(onLine);
+      };
+      this.lineWaiters.push(onLine);
+    });
+  }
+
+  private async init() {
+    try {
+      const threads = Math.max(1, os.cpus().length);
+      const hash = 256; // MB
+      this.send("uci");
+      await this.readUntil((l) => l === "uciok");
+      this.send(`setoption name Threads value ${threads}`);
+      this.send(`setoption name Hash value ${hash}`);
+      this.send("setoption name Ponder value false");
+      this.send("setoption name MultiPV value 1");
+      // MAX ELO: no strength limiting, full skill.
+      this.send("setoption name Skill Level value 20");
+      this.send("setoption name UCI_LimitStrength value false");
+      this.send("setoption name UCI_Elo value 3190");
+      this.send("isready");
+      await this.readUntil((l) => l === "readyok");
+      this.ready = true;
+      console.log(`[stockfish] ready (${this.name}, threads=${threads}, hash=${hash}MB, elo=3190)`);
+    } catch (e) {
+      console.error("[stockfish] init error:", e);
+    }
+  }
+
+  /** Returns bestmove + eval (white perspective). */
+  bestMove(fen: string, movetime = 700): Promise<{
+    bestmove: string; ponder: string | null; scoreCpWhite: number | null;
+    mate: number | null; depth: number; pv: string;
+  }> {
+    const task = async (): Promise<{
+      bestmove: string; ponder: string | null; scoreCpWhite: number | null;
+      mate: number | null; depth: number; pv: string;
+    }> => {
+      const info: Info = { scoreCp: null, mate: null, depth: 0, pv: "" };
+      this.send(`position fen ${fen}`);
+      this.send(`go movetime ${movetime}`);
+      const line = await this.readUntil((l) => l.startsWith("bestmove"), info);
+      const parts = line.split(/\s+/);
+      const bestmove = parts[1] || "";
+      const ponder = parts[3] || null;
+      // info.score is relative to side-to-move; convert to White perspective.
+      const sideToMoveWhite = fen.split(/\s+/)[1] === "w";
+      let scoreCpWhite = info.scoreCp;
+      let mate = info.mate;
+      if (scoreCpWhite !== null && !sideToMoveWhite) scoreCpWhite = -scoreCpWhite;
+      if (mate !== null && !sideToMoveWhite) mate = -mate;
+      return { bestmove, ponder, scoreCpWhite, mate, depth: info.depth, pv: info.pv };
+    };
+    // Serialize: run at most one engine search at a time.
+    const run = this.queue.then(task, task);
+    this.queue = run.then(() => {}, () => {});
+    return run;
+  }
+}
+
+const engine = new Stockfish();
+
+// ---------------------------------------------------------------------------
+// HTTP server (Bun.serve — fast, zero-dependency)
+// ---------------------------------------------------------------------------
+
+async function serveStatic(pathname: string): Promise<Response | null> {
+  const rel = pathname === "/" ? "index.html" : pathname.slice(1);
+  // Prevent directory traversal.
+  if (rel.includes("..")) return new Response("Forbidden", { status: 403 });
+  const file = Bun.file(path.join(PUBLIC_DIR, rel));
+  if (await file.exists()) {
+    const ext = path.extname(rel);
+    return new Response(file, {
+      headers: { "content-type": MIME[ext] || "application/octet-stream", "cache-control": "no-cache" },
+    });
+  }
+  return null;
+}
+
+Bun.serve({
+  port: PORT,
+  async fetch(req) {
+    const url = new URL(req.url);
+
+    if (req.method === "GET" && url.pathname === "/api/status") {
+      return Response.json({ ok: true, engine: engine.name, ready: engine.ready, elo: 3190 });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/bestmove") {
+      try {
+        const body = (await req.json()) as { fen?: string; movetime?: number };
+        const fen = body.fen ? String(body.fen).trim() : "";
+        if (!fen || fen.split(/\s+/).length < 2)
+          return Response.json({ error: "fen required" }, { status: 400 });
+        if (!engine.ready)
+          return Response.json({ error: "engine warming up" }, { status: 503 });
+        const movetime = Math.min(5000, Math.max(50, Number(body.movetime) || 700));
+        const t0 = performance.now();
+        const res = await engine.bestMove(fen, movetime);
+        return Response.json({ ...res, ms: Math.round(performance.now() - t0 + movetime) });
+      } catch (e) {
+        console.error("[api] bestmove error:", e);
+        return Response.json({ error: "engine error" }, { status: 500 });
+      }
+    }
+
+    if (req.method === "GET") {
+      const res = await serveStatic(url.pathname);
+      if (res) return res;
+      return new Response("Not found", { status: 404 });
+    }
+    return new Response("Method not allowed", { status: 405 });
+  },
+});
+
+console.log(`♟ Crouton Chess on http://localhost:${PORT} (Stockfish max ELO 3190)`);

@@ -1,0 +1,9 @@
+{
+  "name": "crouton-chess",
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "start": "bun server.ts",
+    "dev": "bun --watch server.ts"
+  }
+}
