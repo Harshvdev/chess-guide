@@ -391,11 +391,13 @@ function applyMove(m) {
   }
 
   render();
-  // engine first (board stays snappy), coach analysis runs after it resolves
+  // engine first (board stays snappy), coach analysis runs after it resolves.
+  // capture the after-FEN NOW — state changes when the engine moves.
+  const fenAfter = toFEN(state);
   const enginePromise = (!gameOver && engineOn && state.turn !== playerColor)
     ? requestEngine() : Promise.resolve();
   if (!gameOver && m.color === playerColor)
-    enginePromise.then(() => requestCoach(fenBefore, uci, toFEN(state)));
+    enginePromise.then(() => requestCoach(fenBefore, uci, fenAfter));
 }
 
 // ---------- coach ----------

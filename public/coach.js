@@ -256,12 +256,28 @@ export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: pl
     if (outsideTop5) bestTxt = `Not among the five best tries — ${bestTxt.charAt(0).toLowerCase()}${bestTxt.slice(1)}`;
   }
 
+  // --- premature queen: a coaching note, never a verdict override ---
+  // It only applies when the move actually costs AND the opponent's first
+  // reply attacks the queen for real (verified by simulation, not guessed).
+  // If the engine rates the move top or near-top, the queen's sortie is fine —
+  // the premature-queen concern is already priced into the eval.
+  let queenChasedBy = '';
+  if (prematureQueen && delta > 25 && after && after.pv) {
+    const replySim = simulate(fenAfter, after.pv.split(/\s+/), 1);
+    const dest = played.to;
+    const piece = replySim.finalState.board[dest];
+    if (replySim.moves.length && piece && piece.t === 'q' && piece.c === mover &&
+        isAttacked(replySim.finalState, dest, enemy)) {
+      queenChasedBy = replySim.moves[0];
+    }
+  }
+
   // --- compose why (causal language only — no pawn figures, no machine talk) ---
   const whyParts = [];
-  if (prematureQueen) {
-    verdict = 'Inaccuracy'; tone = 'warn';
-    const chase = after && after.pv ? (simulate(fenAfter, after.pv.split(/\s+/), 2).moves[0] || '') : '';
-    whyParts.push(`The queen is out before your pieces are ready${chase ? ` — ${chase} will chase it with tempo` : ' and simply gets chased around the board'}.`);
+  if (queenChasedBy) {
+    whyParts.push(`The queen is out before your pieces are ready — ${queenChasedBy} chases it with tempo.`);
+  } else if (prematureQueen && delta > 25) {
+    whyParts.push('The queen is out early and the army isn\'t following — a little premature.');
   }
   if (playedDeliversMate && playedMatesSlower) {
     whyParts.push(`Still mate — but the fast kill was just there: mate in ${Math.abs(best.mate)} with ${bestSan}.`);
