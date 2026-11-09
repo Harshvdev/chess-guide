@@ -20,11 +20,13 @@
       <button id="btn-new" class="btn primary">+ New game</button>
       <button id="btn-flip" class="btn ghost" title="Flip board">⇅</button>
       <button id="btn-undo" class="btn ghost" title="Take back a move">↩</button>
+      <button id="btn-redo" class="btn ghost" title="Restore an undone move">↪</button>
     </div>
     <div id="controls">
       <button id="btn-best" class="btn">💡 Best move</button>
       <button id="btn-engine" class="btn">⏸ Engine: ON</button>
       <button id="btn-custom" class="btn" title="Set up a custom position">✦ Custom</button>
+      <button id="btn-settings" class="btn ghost" title="Settings">⚙</button>
     </div>
     <div id="setup-box" class="hidden">
       <div id="setup-title">Custom setup</div>
@@ -78,6 +80,24 @@
   <div class="promo-card">
     <div class="promo-title">Promote to</div>
     <div id="promo-options"></div>
+  </div>
+</div>
+
+<!-- Settings -->
+<div id="settings-modal" class="hidden">
+  <div class="promo-card settings-card">
+    <div class="promo-title">Settings</div>
+    <label class="set-label" for="elo-slider">Opponent ELO · <span id="elo-val">3190</span><span id="elo-max" class="elo">3190</span></label>
+    <input type="range" id="elo-slider" min="1320" max="3190" step="10" value="3190">
+    <div class="set-presets">
+      <button class="btn ghost" data-elo="1400">1400</button>
+      <button class="btn ghost" data-elo="1800">1800</button>
+      <button class="btn ghost" data-elo="2200">2200</button>
+      <button class="btn ghost" data-elo="2600">2600</button>
+      <button class="btn ghost" data-elo="3190">Max</button>
+    </div>
+    <p class="set-note">Stockfish plays at this ELO.<br>The coach always analyzes at maximum strength (3190) — reviewer trains harder than the opponent.</p>
+    <button id="btn-close-settings" class="btn primary">Done</button>
   </div>
 </div>
 

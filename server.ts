@@ -59,9 +59,32 @@ class Stockfish {
   private pendingRejects = new Set<(e: Error) => void>();
   name = "Stockfish (starting...)";
   ready = false;
+  oppElo = 3190; // opponent strength dial; the coach always analyzes at max
 
   constructor() {
     this.start();
+  }
+
+  /** Set the opponent playground strength (1320–3190); 3190 = no limiting. */
+  applyElo(elo: number) {
+    elo = Math.min(3190, Math.max(1320, Math.round(elo)));
+    this.oppElo = elo;
+    if (this.proc && this.ready) {
+      this.send(`setoption name UCI_LimitStrength value ${elo >= 3190 ? "false" : "true"}`);
+      this.send(`setoption name UCI_Elo value ${elo}`);
+    }
+    return elo;
+  }
+
+  /** Re-apply the opponent (limited) strength right before one of its moves. */
+  private sendOpponentOptions() {
+    this.send(`setoption name UCI_LimitStrength value ${this.oppElo >= 3190 ? "false" : "true"}`);
+    this.send(`setoption name UCI_Elo value ${this.oppElo}`);
+  }
+
+  /** The coach always analyzes at maximum strength, whatever the opponent dial is. */
+  private sendReviewerOptions() {
+    this.send("setoption name UCI_LimitStrength value false");
   }
 
   /** Fail every pending waiter (engine died) so callers never hang forever. */
@@ -151,10 +174,9 @@ class Stockfish {
       this.send(`setoption name Hash value ${hash}`);
       this.send("setoption name Ponder value false");
       this.send("setoption name MultiPV value 1");
-      // MAX ELO: no strength limiting, full skill.
+      // full skill; the opponent Elo dial limits strength when < 3190
       this.send("setoption name Skill Level value 20");
-      this.send("setoption name UCI_LimitStrength value false");
-      this.send("setoption name UCI_Elo value 3190");
+      this.sendOpponentOptions();
       this.send("isready");
       await this.readUntil((l) => l === "readyok");
       this.ready = true;
@@ -191,6 +213,7 @@ class Stockfish {
         lines.set(idx, prev);
       };
       this.send(`setoption name MultiPV value ${multipv}`);
+      this.sendReviewerOptions(); // analysis always at maximum strength
       this.send(`position fen ${fen}`);
       this.send(`go depth ${depth}${onlyMove ? ` searchmoves ${onlyMove}` : ""}`);
       const bestLine = await this.readUntil((l) => l.startsWith("bestmove"), undefined, collect);
@@ -225,6 +248,7 @@ class Stockfish {
     }> => {
       const info: Info = { scoreCp: null, mate: null, depth: 0, pv: "" };
       this.send("setoption name MultiPV value 1");
+      this.sendOpponentOptions(); // the opponent plays at the dialed ELO
       this.send(`position fen ${fen}`);
       this.send(`go movetime ${movetime}`);
       const line = await this.readUntil((l) => l.startsWith("bestmove"), info);
@@ -269,7 +293,17 @@ Bun.serve({
     const url = new URL(req.url);
 
     if (req.method === "GET" && url.pathname === "/api/status") {
-      return Response.json({ ok: true, engine: engine.name, ready: engine.ready, elo: 3190 });
+      return Response.json({ ok: true, engine: engine.name, ready: engine.ready, elo: engine.oppElo });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/elo") {
+      try {
+        const body = (await req.json()) as { elo?: number };
+        const elo = engine.applyElo(Number(body.elo) || 3190);
+        return Response.json({ ok: true, elo });
+      } catch {
+        return Response.json({ error: "invalid elo" }, { status: 400 });
+      }
     }
 
     if (req.method === "POST" && url.pathname === "/api/coach") {

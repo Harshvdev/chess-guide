@@ -26,11 +26,13 @@ let lastMove = null;            // {from,to}
 let hint = null;                // {from,to,san} best-move hint
 let gameOver = false;
 let resultText = '';
+let redoStack = [];               // undone { state, san } entries, newest on top
 let thinking = false;
 let gameId = 0;                 // invalidates in-flight engine replies
 let pendingPromo = null;        // {from,to,moves:[...]}
 let evalWhiteCp = 0;            // centipawns, White perspective
 let evalMate = null;
+let clientElo = 3190;           // dialed opponent strength (for the badge)
 // custom setup mode
 let setupMode = false;
 let setup = null;               // { board, turn, sel } while setting up
@@ -67,7 +69,7 @@ function updateCards() {
   const topIsYou = topColor === playerColor;
   $('name-top').textContent = topIsYou ? 'You' : (engineOn ? 'Stockfish' : 'Manual');
   $('name-bottom').textContent = topIsYou ? (engineOn ? 'Stockfish' : 'Manual') : 'You';
-  $('elo-top').textContent = topIsYou ? (playerColor === 'w' ? 'White' : 'Black') : (engineOn ? '3190' : 'OFF');
+  $('elo-top').textContent = topIsYou ? (playerColor === 'w' ? 'White' : 'Black') : (engineOn ? String(clientElo) : 'OFF');
   $('you-color').textContent = playerColor === 'w' ? 'White' : 'Black';
   $('avatar-top').textContent = topIsYou ? '♔' : '🤖';
   $('avatar-bottom').textContent = topIsYou ? '🤖' : '♔';
@@ -146,6 +148,7 @@ function render() {
 
   // buttons
   $('btn-undo').disabled = thinking || sanHistory.length === 0;
+  $('btn-redo').disabled = thinking || redoStack.length === 0;
   $('btn-resign').disabled = gameOver || thinking;
   $('btn-draw').disabled = gameOver || thinking;
   $('btn-best').disabled = gameOver || thinking;
@@ -208,6 +211,7 @@ function renderSetup() {
 
   // buttons: game controls frozen while setting up
   $('btn-undo').disabled = true;
+  $('btn-redo').disabled = true;
   $('btn-resign').disabled = true;
   $('btn-draw').disabled = true;
   $('btn-best').disabled = true;
@@ -290,6 +294,7 @@ $('btn-custom').onclick = () => {
     state, history: [...history], sanHistory: [...sanHistory],
     posCounts: { ...posCounts }, lastMove, gameOver, resultText,
     selected, selMoves, hint, evalWhiteCp, evalMate, playerColor,
+    redoStack: [...redoStack],
   };
   setupMode = true;
   setup = { board: Array(64).fill(null), turn: playerColor, sel: null };
@@ -302,7 +307,7 @@ $('btn-cancel-custom').onclick = () => {
   setup = null;
   if (savedGame) {
     ({ state, history, sanHistory, posCounts, lastMove, gameOver, resultText,
-       selected, selMoves, hint, evalWhiteCp, evalMate, playerColor } = savedGame);
+       selected, selMoves, hint, evalWhiteCp, evalMate, playerColor, redoStack } = savedGame);
     savedGame = null;
     render();
   } else {
@@ -316,6 +321,7 @@ $('btn-play-custom').onclick = () => {
   history = [state];
   sanHistory = [];
   posCounts = {};
+  redoStack = [];
   rebuildCounts();
   lastMove = null;
   gameOver = false;
@@ -367,6 +373,7 @@ function applyMove(m) {
   const san = toSAN(state, m, legal);
   const fenBefore = toFEN(state);
   const uci = sqName(m.from) + sqName(m.to) + (m.promotion || '');
+  redoStack = []; // a fresh move truncates the redo future
   state = makeMove(state, m);
   history.push(state);
   sanHistory.push(san);
@@ -689,6 +696,7 @@ function newGame() {
   setupMode = false;
   setup = null;
   savedGame = null;
+  redoStack = [];
   hideCoach();
   state = initialState();
   history = [state];
@@ -716,23 +724,26 @@ $('sel-color').onchange = () => {
   newGame();
 };
 $('btn-flip').onclick = () => { orientation = orientation === 'w' ? 'b' : 'w'; render(); };
+function popUndo() {
+  // move the newest half-move onto the redo stack (state + its SAN)
+  const prevState = history.pop();
+  const san = sanHistory.pop();
+  redoStack.push({ state: prevState, san });
+  state = history[history.length - 1];
+}
+
 $('btn-undo').onclick = () => {
   if (setupMode || thinking || sanHistory.length === 0) return;
   gameId++;
   if (engineOn) {
     // pop until it's the player's turn again (undo engine + player move)
     if (history.length > 1) {
-      history.pop(); sanHistory.pop();
-      state = history[history.length - 1];
-      if (state.turn !== playerColor && history.length > 1) {
-        history.pop(); sanHistory.pop();
-        state = history[history.length - 1];
-      }
+      popUndo();
+      if (state.turn !== playerColor && history.length > 1) popUndo();
     } else { state = initialState(); history = [state]; sanHistory = []; }
   } else {
     // manual mode: take back a single half-move
-    history.pop(); sanHistory.pop();
-    state = history[history.length - 1];
+    popUndo();
   }
   gameOver = false; resultText = '';
   lastMove = null;
@@ -741,6 +752,23 @@ $('btn-undo').onclick = () => {
   selected = -1; selMoves = [];
   rebuildCounts();
   render();
+};
+
+$('btn-redo').onclick = () => {
+  if (setupMode || thinking || redoStack.length === 0) return;
+  gameId++;
+  const entry = redoStack.pop();
+  history.push(entry.state);
+  sanHistory.push(entry.san);
+  state = entry.state;
+  gameOver = false; resultText = '';
+  lastMove = null;
+  hint = null;
+  hideCoach();
+  selected = -1; selMoves = [];
+  rebuildCounts();
+  render();
+  if (engineOn && state.turn !== playerColor) requestEngine();
 };
 $('btn-resign').onclick = () => {
   if (setupMode || gameOver || thinking) return;
@@ -757,11 +785,42 @@ $('btn-draw').onclick = () => {
   }
 };
 
-// engine info
+// ---------- settings ----------
+const settingsModal = $('settings-modal');
+$('btn-settings').onclick = () => { settingsModal.classList.remove('hidden'); };
+$('btn-close-settings').onclick = () => { settingsModal.classList.add('hidden'); };
+settingsModal.addEventListener('click', (e) => {
+  if (e.target === settingsModal) settingsModal.classList.add('hidden');
+});
+
+function setEloUI(elo) {
+  clientElo = elo;
+  $('elo-slider').value = elo;
+  $('elo-val').textContent = elo >= 3190 ? '3190 (max)' : String(elo);
+  render(); // badge refresh — harmless when setup covered by modal
+}
+async function applyElo(elo) {
+  setEloUI(elo);
+  try {
+    const d = await fetch('/api/elo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ elo }),
+    }).then((r) => r.json());
+    if (d.elo) setEloUI(d.elo);
+  } catch { /* engine not reachable; the dial still shows locally */ }
+}
+$('elo-slider').oninput = (e) => applyElo(Number(e.target.value));
+document.querySelectorAll('.set-presets button').forEach((b) => {
+  b.onclick = () => applyElo(Number(b.dataset.elo));
+});
+
+// engine info (+ sync the ELO dial with the server)
 fetch('/api/status')
   .then((r) => r.json())
   .then((d) => {
     engineInfoEl.textContent = `Engine: ${d.engine} · max ELO 3190`;
+    setEloUI(d.elo ?? 3190);
   })
   .catch(() => { engineInfoEl.textContent = 'Engine: offline'; });
 

@@ -56,6 +56,11 @@ promotion picker.
   read straight out of the PV), hanging-attack detection, and the best
   alternative with its threat. Verdict chip + expandable "Why?" detail.
   No LLM, no API key — everything runs on the local engine.
+- **Settings (⚙)** — dial the opponent's strength (1320–3190 ELO, presets or
+  slider) via `UCI_LimitStrength`/`UCI_Elo`. The coach deliberately analyzes
+  at maximum strength always — reviewer trains harder than the opponent.
+- **Redo (↪)** — restores moves you've undone (engine re-answers after a
+  redone player move, like a normal move).
 
 ## API
 
