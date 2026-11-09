@@ -1,8 +1,9 @@
 // app.js — UI logic (no dependencies). Talks to /api/bestmove.
 import {
   initialState, toFEN, legalMoves, makeMove, gameStatus,
-  toSAN, matchUci, inCheck, rowOf, colOf, FILES,
+  toSAN, matchUci, inCheck, rowOf, colOf, sqName, FILES,
 } from './chess.js';
+import { buildCoachNote } from './coach.js';
 
 // ---------- DOM ----------
 const $ = (id) => document.getElementById(id);
@@ -279,6 +280,7 @@ $('btn-custom').onclick = () => {
   if (setupMode || thinking) return;
   gameId++;               // cancel any in-flight engine reply
   thinking = false;
+  hideCoach();
   savedGame = {
     state, history: [...history], sanHistory: [...sanHistory],
     posCounts: { ...posCounts }, lastMove, gameOver, resultText,
@@ -358,6 +360,8 @@ function rebuildCounts() {
 function applyMove(m) {
   const legal = legalMoves(state, state.turn);
   const san = toSAN(state, m, legal);
+  const fenBefore = toFEN(state);
+  const uci = sqName(m.from) + sqName(m.to) + (m.promotion || '');
   state = makeMove(state, m);
   history.push(state);
   sanHistory.push(san);
@@ -382,7 +386,56 @@ function applyMove(m) {
   }
 
   render();
-  if (!gameOver && engineOn && state.turn !== playerColor) requestEngine();
+  // engine first (board stays snappy), coach analysis runs after it resolves
+  const enginePromise = (!gameOver && engineOn && state.turn !== playerColor)
+    ? requestEngine() : Promise.resolve();
+  if (!gameOver && m.color === playerColor)
+    enginePromise.then(() => requestCoach(fenBefore, uci, toFEN(state)));
+}
+
+// ---------- coach ----------
+async function requestCoach(fenBefore, uci, fenAfter) {
+  const id = gameId;
+  $('coach-box').classList.remove('hidden');
+  $('coach-chip').textContent = 'Coach';
+  $('coach-chip').className = 'idle';
+  $('coach-text').textContent = 'Quarterbacking your move…';
+  $('coach-detail').classList.add('hidden');
+  $('coach-why').classList.add('hidden');
+  try {
+    const res = await fetch('/api/coach', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ fenBefore, fenAfter, depth: 14 }),
+    });
+    const data = await res.json();
+    if (id !== gameId || !res.ok || data.error) return;
+    renderCoach(buildCoachNote({ fenBefore, playedUci: uci, fenAfter, top: data.top, after: data.after }));
+  } catch {
+    if (id === gameId) $('coach-box').classList.add('hidden');
+  }
+}
+
+function renderCoach(note) {
+  const chip = $('coach-chip');
+  chip.textContent = note.verdict;
+  chip.className = note.tone;
+  $('coach-text').textContent = note.why;
+  const bits = [];
+  if (note.refute) bits.push(note.refute);
+  if (note.best) bits.push(note.best);
+  const detail = $('coach-detail');
+  detail.textContent = bits.join('  ');
+  detail.classList.add('hidden');
+  $('coach-why').classList.toggle('hidden', bits.length === 0);
+}
+
+$('coach-why').onclick = () => {
+  $('coach-detail').classList.toggle('hidden');
+};
+
+function hideCoach() {
+  $('coach-box').classList.add('hidden');
 }
 
 function endGame(result, text) {
@@ -554,9 +607,14 @@ window.addEventListener('pointermove', (e) => {
 }, { passive: true });
 
 window.addEventListener('pointerup', (e) => {
-  if (!drag) return;
-  const { from, active, wasSelected } = drag;
   const b = squareFromPoint(e.clientX, e.clientY);
+  if (!drag) {
+    // tap on a target square without pressing a piece first (second half of click-to-move)
+    if (setupMode || gameOver || thinking) return;
+    if (b >= 0 && selected >= 0 && b !== selected && tryMove(selected, b)) return;
+    return;
+  }
+  const { from, active, wasSelected } = drag;
   if (drag.hover >= 0) squares[boardToDisp(drag.hover)].classList.remove('drop-hover');
   if (drag.ghost) drag.ghost.remove();
   document.body.classList.remove('dragging');
@@ -624,6 +682,7 @@ function newGame() {
   setupMode = false;
   setup = null;
   savedGame = null;
+  hideCoach();
   state = initialState();
   history = [state];
   sanHistory = [];
@@ -671,6 +730,7 @@ $('btn-undo').onclick = () => {
   gameOver = false; resultText = '';
   lastMove = null;
   hint = null;
+  hideCoach();
   selected = -1; selMoves = [];
   rebuildCounts();
   render();

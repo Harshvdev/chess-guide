@@ -160,6 +160,23 @@ body.dragging, body.dragging .sq { cursor: grabbing; }
   background: var(--panel2); color: var(--text); border: 1px solid rgba(255,255,255,.15);
   border-radius: 8px; padding: 8px; font-weight: 700; cursor: pointer; max-width: 110px;
 }
+/* ---------- coach strip ---------- */
+#coach-box {
+  padding: 9px 12px; border-bottom: 1px solid rgba(255,255,255,.06);
+  background: var(--panel2); display: flex; flex-direction: column; gap: 5px;
+}
+#coach-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+#coach-chip { font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 5px; color: #fff; white-space: nowrap; }
+#coach-chip.best { background: var(--accent); }
+#coach-chip.good { background: #6f9f4c; }
+#coach-chip.warn { background: var(--gold); color: #1a1a1a; }
+#coach-chip.bad { background: #e07840; }
+#coach-chip.blunder { background: var(--danger); }
+#coach-chip.idle { background: var(--bg2); color: var(--muted); }
+#coach-why { background: none; border: none; color: var(--muted); font-size: 11px; font-weight: 700; cursor: pointer; padding: 2px 4px; }
+#coach-why:hover { color: var(--text); }
+#coach-text { font-size: 13px; line-height: 1.45; }
+#coach-detail { font-size: 12px; color: var(--muted); line-height: 1.5; }
 /* ---------- custom setup ---------- */
 #setup-box {
   display: flex; flex-direction: column; gap: 8px;

@@ -74,9 +74,10 @@ class Stockfish {
     this.proc?.stdin.write(cmd + "\n");
   }
 
-  private readUntil(pred: (line: string) => boolean, info?: Info): Promise<string> {
+  private readUntil(pred: (line: string) => boolean, info?: Info, onInfo?: (line: string) => void): Promise<string> {
     return new Promise((resolve) => {
       const onLine = (line: string) => {
+        onInfo?.(line);
         if (line.startsWith("info depth")) {
           const m = line.match(/score (cp|mate) (-?\d+)/);
           if (m && info) {
@@ -118,6 +119,57 @@ class Stockfish {
     }
   }
 
+  /** MultiPV analysis: top-N lines from `fen`, deepest info per line (white perspective). */
+  analyze(fen: string, depth = 16, multipv = 5): Promise<Array<{
+    move: string; ponder: string | null; scoreCpWhite: number | null;
+    mate: number | null; depth: number; pv: string;
+  }>> {
+    const task = async (): Promise<Array<{
+      move: string; ponder: string | null; scoreCpWhite: number | null;
+      mate: number | null; depth: number; pv: string;
+    }>> => {
+      const lines = new Map<number, { scoreCp: number | null; mate: number | null; depth: number; pv: string }>();
+      const collect = (line: string) => {
+        if (!line.startsWith("info depth")) return;
+        const idx = Number(/multipv (\d+)/.exec(line)?.[1] || 1);
+        const prev = lines.get(idx) ?? { scoreCp: null, mate: null, depth: 0, pv: "" };
+        const m = /score (cp|mate) (-?\d+)/.exec(line);
+        if (m) {
+          if (m[1] === "cp") { prev.scoreCp = Number(m[2]); prev.mate = null; }
+          else { prev.mate = Number(m[2]); }
+        }
+        const dm = /depth (\d+)/.exec(line);
+        if (dm) prev.depth = Number(dm[1]);
+        const pvIdx = line.indexOf(" pv ");
+        if (pvIdx >= 0) prev.pv = line.slice(pvIdx + 4).trim();
+        lines.set(idx, prev);
+      };
+      this.send(`setoption name MultiPV value ${multipv}`);
+      this.send(`position fen ${fen}`);
+      this.send(`go depth ${depth}`);
+      const bestLine = await this.readUntil((l) => l.startsWith("bestmove"), undefined, collect);
+      const parts = bestLine.split(/\s+/);
+      const bestmove = parts[1] || "";
+      const ponder = parts[3] || null;
+      const sideToMoveWhite = fen.split(/\s+/)[1] === "w";
+      const out: Array<{ move: string; ponder: string | null; scoreCpWhite: number | null; mate: number | null; depth: number; pv: string }> = [];
+      for (let i = 1; i <= multipv; i++) {
+        const info = lines.get(i);
+        if (!info || !info.pv) continue;
+        const move = i === 1 ? bestmove : info.pv.split(/\s+/)[0];
+        let scoreCpWhite = info.scoreCp;
+        let mate = info.mate;
+        if (scoreCpWhite !== null && !sideToMoveWhite) scoreCpWhite = -scoreCpWhite;
+        if (mate !== null && !sideToMoveWhite) mate = -mate;
+        out.push({ move, ponder: i === 1 ? ponder : null, scoreCpWhite, mate, depth: info.depth, pv: info.pv });
+      }
+      return out;
+    };
+    const run = this.queue.then(task, task);
+    this.queue = run.then(() => {}, () => {});
+    return run;
+  }
+
   /** Returns bestmove + eval (white perspective). */
   bestMove(fen: string, movetime = 700): Promise<{
     bestmove: string; ponder: string | null; scoreCpWhite: number | null;
@@ -128,6 +180,7 @@ class Stockfish {
       mate: number | null; depth: number; pv: string;
     }> => {
       const info: Info = { scoreCp: null, mate: null, depth: 0, pv: "" };
+      this.send("setoption name MultiPV value 1");
       this.send(`position fen ${fen}`);
       this.send(`go movetime ${movetime}`);
       const line = await this.readUntil((l) => l.startsWith("bestmove"), info);
@@ -176,6 +229,28 @@ Bun.serve({
 
     if (req.method === "GET" && url.pathname === "/api/status") {
       return Response.json({ ok: true, engine: engine.name, ready: engine.ready, elo: 3190 });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/coach") {
+      try {
+        const body = (await req.json()) as { fenBefore?: string; fenAfter?: string; depth?: number };
+        const fenBefore = String(body.fenBefore || "").trim();
+        const fenAfter = String(body.fenAfter || "").trim();
+        if (!fenBefore || !fenAfter)
+          return Response.json({ error: "fenBefore and fenAfter required" }, { status: 400 });
+        if (!engine.ready)
+          return Response.json({ error: "engine warming up" }, { status: 503 });
+        const depth = Math.min(20, Math.max(10, Number(body.depth) || 16));
+        const t0 = performance.now();
+        // search BEFORE the move for the top-5 (your move's rank), and AFTER
+        // for the opponent's best continuation (the refutation / the proof).
+        const top = await engine.analyze(fenBefore, depth, 5);
+        const after = await engine.analyze(fenAfter, depth, 2);
+        return Response.json({ top, after: after[0] ?? null, ms: Math.round(performance.now() - t0) });
+      } catch (e) {
+        console.error("[api] coach error:", e);
+        return Response.json({ error: "engine error" }, { status: 500 });
+      }
     }
 
     if (req.method === "POST" && url.pathname === "/api/bestmove") {

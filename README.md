@@ -50,6 +50,12 @@ promotion picker.
   rank 1/8, side not to move can't be in check). The resulting position plays
   with all the usual options (engine toggle, best move, eval, drag & drop…).
   **✕ Cancel** restores the game you came from.
+- **Coach** — after each of your moves, Stockfish analyzes the move two ways
+  (MultiPV top-5 before it + the opponent's best continuation after it) and
+  the app explains *why*: the concrete refutation line (material/mate swings
+  read straight out of the PV), hanging-attack detection, and the best
+  alternative with its threat. Verdict chip + expandable "Why?" detail.
+  No LLM, no API key — everything runs on the local engine.
 
 ## API
 
