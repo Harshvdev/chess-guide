@@ -5,6 +5,7 @@
 import { spawn } from "node:child_process";
 import os from "node:os";
 import path from "node:path";
+import { fromFEN, inCheck, findKing, rowOf, colOf } from "./public/chess.js";
 
 const PORT = Number(process.env.PORT || 3000);
 const STOCKFISH =
@@ -33,6 +34,25 @@ function fenOk(fen: string): boolean {
   return pieces <= 32 && wk === 1 && bk === 1 &&
     (parts[1] === "w" || parts[1] === "b");
 }
+
+/** Reject positions Stockfish / our rules would treat as illegal:
+ *  pawns on rank 1/8, adjacent kings, side-not-to-move in check. */
+function fenLegal(fen: string): boolean {
+  try {
+    const rows = fen.trim().split(/\s+/)[0].split("/");
+    // pawns on rank 8 (first row) or rank 1 (last row)
+    if (/[pP]/.test(rows[0]) || /[pP]/.test(rows[7])) return false;
+    const s = fromFEN(fen);
+    const wk = findKing(s, "w");
+    const bk = findKing(s, "b");
+    if (wk < 0 || bk < 0) return false;
+    if (Math.max(Math.abs(rowOf(wk) - rowOf(bk)), Math.abs(colOf(wk) - colOf(bk))) <= 1) return false; // adjacent
+    const other = s.turn === "w" ? "b" : "w";
+    if (inCheck(s, other)) return false; // the side that just moved can't leave opponent in check / pass turn in check
+    return true;
+  } catch { return false; }
+}
+function fenOkLegal(fen: string): boolean { return fenOk(fen) && fenLegal(fen); }
 
 const MIME: Record<string, string> = {
   ".html": "text/html",
@@ -331,7 +351,7 @@ Bun.serve({
           return Response.json({ error: "fenBefore and fenAfter required" }, { status: 400 });
         if (!coachEngine.ready)
           return Response.json({ error: "engine warming up" }, { status: 503 });
-        if (!fenOk(fenBefore) || !fenOk(fenAfter))
+        if (!fenOkLegal(fenBefore) || !fenOkLegal(fenAfter))
           return Response.json({ error: "invalid FEN" }, { status: 400 });
         const depth = Math.min(20, Math.max(10, Number(body.depth) || 16));
         const t0 = performance.now();
@@ -357,7 +377,7 @@ Bun.serve({
       try {
         const body = (await req.json()) as { fen?: string };
         const fen = body.fen ? String(body.fen).trim() : "";
-        if (!fenOk(fen))
+        if (!fenOkLegal(fen))
           return Response.json({ error: "fen required or invalid" }, { status: 400 });
         if (!coachEngine.ready)
           return Response.json({ error: "engine warming up" }, { status: 503 });
@@ -383,7 +403,7 @@ Bun.serve({
       try {
         const body = (await req.json()) as { fen?: string; movetime?: number };
         const fen = body.fen ? String(body.fen).trim() : "";
-        if (!fenOk(fen))
+        if (!fenOkLegal(fen))
           return Response.json({ error: "fen required or invalid" }, { status: 400 });
         if (!engine.ready)
           return Response.json({ error: "engine warming up" }, { status: 503 });

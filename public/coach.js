@@ -117,10 +117,12 @@ export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: pl
   const playedAlsoMates = playedLine && matesMover(playedLine) &&
     Math.abs((playedLine.mate ?? 99)) <= Math.abs(best.mate ?? -99) + 2;
   if (matesMover(best) && playedUci !== best.move && !playedAlsoMates) {
+    const fullSim = best.pv ? simulate(fenBefore, best.pv.split(/\s+/), 16) : null;
+    const matingLine = fullSim?.moves.join(' ') || (best.pv || '');
     return {
       verdict: 'Missed Win', tone: 'miss',
-      why: `You had mate in ${Math.abs(best.mate)}: ${bestSan}. Why didn't you take it?`,
-      refute: best.pv ? `Winning line: ${bestSim ? bestSim.moves.join(' ') : best.pv}` : '',
+      why: `You had mate in ${Math.abs(best.mate)}: ${bestSan}. Why didn't you play ${bestSan}?`,
+      refute: matingLine ? `Winning line: ${matingLine}` : '',
       best: `Best was ${bestSan}.`,
     };
   }
@@ -128,7 +130,10 @@ export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: pl
   // --- book moves (opening theory, close to best) ---
   const bookList = mover === 'w' ? BOOK_W : BOOK_B;
   const openingPhase = before.full <= 12;
-  if (openingPhase && bookList.includes(playedSan) && delta <= 100 && rank <= 5) {
+  const bookOk = before.full <= 2
+    ? rank <= 5 && delta <= 100
+    : rank <= 3 && delta <= 50;
+  if (openingPhase && bookList.includes(playedSan) && delta <= 100 && rank <= 5 && bookOk) {
     let txt;
     if (played.piece === 'p' && (played.to === 28 || played.to === 35 || played.to === 27 || played.to === 36))
       txt = 'Book! Claims the center and keeps every option open.';
@@ -159,7 +164,14 @@ export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: pl
   const matBefore = materialDiff(before) * (mover === 'w' ? 1 : -1);
   const matAfter = materialDiff(afterState) * (mover === 'w' ? 1 : -1);
   const materialDropped = matBefore - matAfter; // >0 means mover lost material on THIS move
-  const isSac = materialDropped >= 300 && delta <= 25;
+  const destP = afterState.board[played.to];
+  const destAtts = destP ? countAttackers(afterState, played.to, enemy) : 0;
+  const destDefs = destP ? countAttackers(afterState, played.to, mover) : 0;
+  // Offer = move onto a square where the (valuable) piece is en prise but
+  // defensible, yet engine says the position still holds (delta small).
+  const isOffer = destP && VAL[destP.t] >= 3 && destAtts >= 1 && destAtts >= destDefs && destDefs >= 1;
+  const playedDeliversMateEarly = !!playedLine && matesMover(playedLine);
+  const isSac = (materialDropped >= 300 || isOffer) && delta <= 25 && rank <= 2 && !playedDeliversMateEarly;
   if (isSac) { verdict = 'Brilliant!'; tone = 'brilliant'; }
   if (rank === 1 && delta <= 25 && !isSac && verdict !== 'Brilliant!') {
     // stays Best
@@ -178,8 +190,11 @@ export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: pl
       mateAgainst = Math.abs(after.mate);
       refute = sim.moves.join(' '); // always show the mating line
     }
-    // only narrate a "loses material" mechanism on real engine-confirmed damage
-    if (!refute && netLossCp >= 250 && delta >= 100 && ['Inaccuracy', 'Mistake', 'Blunder'].includes(verdict)) {
+    // Mistakes/Blunders must always show the concrete punishment so the
+    // verdict is never an empty claim. Inaccuracies only when confirmed loss.
+    if (!refute && ['Mistake', 'Blunder'].includes(verdict) && sim.moves.length) {
+      refute = sim.moves.map((m) => m).join(' ');
+    } else if (!refute && netLossCp >= 250 && delta >= 100 && verdict === 'Inaccuracy' && sim.moves.length) {
       refute = sim.moves.map((m) => m).join(' ');
     }
   }
@@ -242,17 +257,27 @@ export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: pl
   }
   if (!playedDeliversMate && inCheck(afterState, enemy)) features.push('gives check');
 
+  // Never praise a mistake: positive features are suppressed on negative
+  // verdicts, and a mating move stands alone (no capture jargon after mate).
+  const filteredFeatures = playedDeliversMate
+    ? []
+    : ['Inaccuracy', 'Mistake', 'Blunder'].includes(verdict)
+      ? features.filter((f) => f.includes('hangs') || f.includes('risky') || f.includes('recapture is coming'))
+      : features;
+
   // --- best-move threat, built from the tactic itself ---
   let bestTxt = '';
   if (rank > 1 && delta > 25) {
     const bestMove = matchUci(before, best.move);
     const bestVictim = bestMove ? before.board[bestMove.to] : null;
-    const bestSwing = bestSim ? Math.abs(bestSim.netSwingWhite * (mover === 'w' ? 1 : -1)) : 0;
-    if (bestVictim && bestSwing >= 200)
+    // signed swing for mover: must actually GAIN material (not just trade equal
+    // or lose) before claiming the best move "wins" something.
+    const bestSwingMover = bestSim ? bestSim.netSwingWhite * (mover === 'w' ? 1 : -1) : 0;
+    if (bestVictim && bestSwingMover >= 200)
       bestTxt = `Best was ${bestSan} — it wins the ${PIECE[bestVictim.t]} on ${bestMove ? squareName(bestMove.to) : '?'}.`;
-    else if (bestMove && bestSim && bestSim.moves.length >= 2)
-      bestTxt = `Best was ${bestSan} — ${bestSim.moves[1]} follows.`;
-    else bestTxt = `Best was ${bestSan}.`;
+    else if (bestMove && bestSim && bestSim.moves.length >= 2 && /x|\+|#/.test(bestSim.moves[1])) {
+      bestTxt = `Best was ${bestSan} — ${bestSim.moves[1]} follows, winning the initiative.`;
+    } else bestTxt = `Best was ${bestSan}.`;
     if (outsideTop5) bestTxt = `Not among the five best tries — ${bestTxt.charAt(0).toLowerCase()}${bestTxt.slice(1)}`;
   }
 
@@ -262,7 +287,7 @@ export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: pl
   // If the engine rates the move top or near-top, the queen's sortie is fine —
   // the premature-queen concern is already priced into the eval.
   let queenChasedBy = '';
-  if (prematureQueen && delta > 25 && after && after.pv) {
+  if (prematureQueen && delta > 100 && after && after.pv) {
     const replySim = simulate(fenAfter, after.pv.split(/\s+/), 1);
     const dest = played.to;
     const piece = replySim.finalState.board[dest];
@@ -276,25 +301,28 @@ export function buildCoachNote({ fenBefore, playedUci, fenAfter, top, played: pl
   const whyParts = [];
   if (queenChasedBy) {
     whyParts.push(`The queen is out before your pieces are ready — ${queenChasedBy} chases it with tempo.`);
-  } else if (prematureQueen && delta > 25) {
+  } else if (prematureQueen && delta > 100) {
     whyParts.push('The queen is out early and the army isn\'t following — a little premature.');
   }
   if (playedDeliversMate && playedMatesSlower) {
     whyParts.push(`Still mate — but the fast kill was just there: mate in ${Math.abs(best.mate)} with ${bestSan}.`);
   } else if (playedDeliversMate) {
-    whyParts.push(`Mate in ${Math.abs(playedLine.mate)} — ${playedSan}, you end it here.`);
+    const mateN = Math.abs(playedLine.mate);
+    whyParts.push(mateN <= 3
+      ? `Mate in ${mateN} — ${playedSan}, you end it here.`
+      : `Mate in ${mateN} is forced after ${playedSan} — the mating attack continues.`);
   } else if (mateAgainst) {
     whyParts.push(`Mate in ${mateAgainst} follows: ${refute}.`);
-  } else if (netLossCp >= 250 && delta >= 100 && refute) {
-    whyParts.push(`${refute} — you come out down material for the trouble.`);
+  } else if (refute && delta >= 100 && ['Mistake', 'Blunder', 'Inaccuracy'].includes(verdict)) {
+    whyParts.push(`The punishment is ${refute}${netLossCp >= 250 ? ' — you come out down material for the trouble' : ''}.`);
   }
-  if (features.length) whyParts.push(features.join('; ') + '.');
+  if (filteredFeatures.length) whyParts.push(filteredFeatures.join('; ') + '.');
   if (!whyParts.length) {
     if (tone === 'best' || tone === 'book' || tone === 'elite' || tone === 'good')
       whyParts.push('A perfectly sensible plan for this position.');
-    else if (tone === 'warn' || tone === 'bad')
+    else if (tone === 'warn' || tone === 'bad' || tone === 'blunder')
       whyParts.push('No single tactical point — the move just quietly gives up the edge.');
-    else whyParts.push('The move hands your opponent a real pull.');
+    else whyParts.push('A perfectly sensible plan for this position.');
   }
 
   return {
