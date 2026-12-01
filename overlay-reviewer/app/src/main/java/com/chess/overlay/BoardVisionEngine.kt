@@ -158,13 +158,14 @@ class BoardVisionEngine {
         val pixels = IntArray(w * h)
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
-        val approxTop = findBoardTop(pixels, w, h) ?: return null
-        val top = refineBoardTop(pixels, w, h, approxTop)
-        val boardSize = w
-        if (top < 0 || top + boardSize > h) return null
-
-        val bounds = Rect(0, top, boardSize, top + boardSize)
+        val rect = findBoardBounds(pixels, w, h) ?: return null
+        val left = rect.left
+        val top = rect.top
+        val boardSize = rect.width()
         val sqSize = boardSize / 8f
+        if (left < -16 || top < 0 || left + 7.4f * sqSize > w || top + 7.8f * sqSize > h) return null
+
+        val bounds = Rect(left, top, left + boardSize, top + boardSize)
 
         val patches = Array(8) { arrayOfNulls<SquarePatch>(8) }
         val fgFracs = Array(8) { FloatArray(8) }
@@ -177,7 +178,7 @@ class BoardVisionEngine {
 
         for (r in 0..7) {
             for (c in 0..7) {
-                val x0 = c * sqSize
+                val x0 = left + c * sqSize
                 val y0 = top + r * sqSize
 
                 val bg = sampleSquareBackground(pixels, w, h, x0, y0, sqSize, bubbleRect)
@@ -377,11 +378,15 @@ class BoardVisionEngine {
             return null
         }
 
-        // Adopt the winning built-in bank for promotions unless live startpos calibration is already active
-        if (!hasLiveStartCalibration && bestThemeTemplates != null) {
+        // Adopt the winning theme bank if we don't yet have a live start-position calibration,
+        // or if a built-in bank clearly outperformed an old app's calibration.
+        if (bestThemeTemplates != null && (!hasLiveStartCalibration || chosen.themeName != "calibrated")) {
             activeTemplates.clear()
             for ((k, v) in bestThemeTemplates) {
                 activeTemplates[k] = v.toMutableList()
+            }
+            if (chosen.themeName != "calibrated") {
+                hasLiveStartCalibration = false
             }
         }
 
@@ -753,42 +758,34 @@ class BoardVisionEngine {
         return "$file$rank"
     }
 
-    private fun findBoardTop(pixels: IntArray, w: Int, h: Int): Int? {
-        val s = w / 8f
-        val yMin = (h * 0.15f).toInt()
-        val yMax = (h * 0.85f - w).toInt()
-        if (yMax <= yMin) return null
-
-        var bestTop: Int? = null
+    private fun findBoardBounds(pixels: IntArray, w: Int, h: Int): Rect? {
+        var bestLeft = 0
+        var bestTop = -1
+        var bestSize = 0
         var bestScore = Float.NEGATIVE_INFINITY
 
         val evenColors = IntArray(32)
         val oddColors = IntArray(32)
 
-        var top = yMin
-        while (top <= yMax) {
+        fun scoreCandidate(left: Int, top: Int, bw: Int): Float {
+            val s = bw / 8f
+            if (s < 40f || left < -16 || top < 0 || left + 7.4f * s > w || top + 7.8f * s > h) return Float.NEGATIVE_INFINITY
+
             var ei = 0
             var oi = 0
             for (r in 0..7) {
                 val sy = (top + (r + 0.08f) * s).toInt().coerceIn(0, h - 1)
                 val rowOff = sy * w
                 for (c in 0..7) {
-                    val sx = ((c + 0.08f) * s).toInt().coerceIn(0, w - 1)
+                    val sx = (left + (c + 0.08f) * s).toInt().coerceIn(0, w - 1)
                     val px = pixels[rowOff + sx]
-                    if ((r + c) % 2 == 0) {
-                        evenColors[ei++] = px
-                    } else {
-                        oddColors[oi++] = px
-                    }
+                    if ((r + c) % 2 == 0) evenColors[ei++] = px else oddColors[oi++] = px
                 }
             }
 
             val medE = medianRgb(evenColors)
             val medO = medianRgb(oddColors)
-            if (colorDist(medE, medO) < 40) {
-                top += 4
-                continue
-            }
+            if (colorDist(medE, medO) < 38) return Float.NEGATIVE_INFINITY
 
             var matchE = 0
             var matchO = 0
@@ -796,53 +793,169 @@ class BoardVisionEngine {
                 if (colorDist(evenColors[i], medE) < 45) matchE++
                 if (colorDist(oddColors[i], medO) < 45) matchO++
             }
-            if (matchE < 24 || matchO < 24) {
-                top += 4
-                continue
-            }
-
-            var edgeJump = 0
-            if (top >= 4 && top + 4 < h) {
-                val insideRow = (top + 4) * w
-                val aboveRow = (top - 4) * w
-                for (c in 0..7) {
-                    val sx = ((c + 0.15f) * s).toInt().coerceIn(0, w - 1)
-                    if (colorDist(pixels[insideRow + sx], pixels[aboveRow + sx]) > 35) {
-                        edgeJump++
-                    }
-                }
-            }
+            if (matchE < 24 || matchO < 24) return Float.NEGATIVE_INFINITY
 
             var gridJumps = 0
             for (r in 2..5) {
                 val sy = (top + (r + 0.10f) * s).toInt().coerceIn(0, h - 1)
                 val rowOff = sy * w
                 for (c in 1..7) {
-                    val bx = (c * s).toInt().coerceIn(4, w - 5)
-                    if (colorDist(pixels[rowOff + bx - 4], pixels[rowOff + bx + 4]) > 35) {
+                    val bx = (left + c * s).toInt()
+                    if (bx in 4 until (w - 4) && colorDist(pixels[rowOff + bx - 4], pixels[rowOff + bx + 4]) > 35) {
                         gridJumps++
                     }
                 }
             }
+            if (gridJumps < 18) return Float.NEGATIVE_INFINITY
 
-            if (gridJumps >= 22 && edgeJump >= 5) {
-                val score = (matchE + matchO) * 10f + gridJumps * 5f + edgeJump * 4f
-                if (score > bestScore) {
-                    bestScore = score
-                    bestTop = top
+            var hJumps = 0
+            val cols = intArrayOf(0, 2, 4, 6)
+            for (c in cols) {
+                val sx = (left + (c + 0.10f) * s).toInt().coerceIn(0, w - 1)
+                for (r in 1..7) {
+                    val by = (top + r * s).toInt()
+                    if (by in 4 until (h - 4) && colorDist(pixels[(by - 4) * w + sx], pixels[(by + 4) * w + sx]) > 35) {
+                        hJumps++
+                    }
                 }
             }
+            if (hJumps < 18) return Float.NEGATIVE_INFINITY
 
+            return (matchE + matchO) * 10f + gridJumps * 5f + hJumps * 5f
+        }
+
+        // 1. Fast path: full-width board (left=0, size=w)
+        val yMinFull = (h * 0.10f).toInt()
+        val yMaxFull = (h * 0.90f - w).toInt()
+        var top = yMinFull
+        while (top <= yMaxFull) {
+            val sc = scoreCandidate(0, top, w)
+            if (sc > bestScore) {
+                bestScore = sc
+                bestLeft = 0
+                bestTop = top
+                bestSize = w
+            }
             top += 4
         }
 
-        return bestTop
+        // 2. General path: boards with side margins, eval bars, coordinate labels, or slight right-edge clip
+        if (bestTop == -1) {
+            val bucketSeen = HashSet<Long>()
+            val candidates = mutableListOf<Pair<Int, Int>>()
+            val minSq = w * 0.075f
+            val maxSq = w * 0.14f
+
+            var y = (h * 0.12f).toInt()
+            val yEnd = (h * 0.88f).toInt()
+            while (y < yEnd) {
+                val rowOff = y * w
+                val runStarts = IntArray(64)
+                val runEnds = IntArray(64)
+                val runColors = IntArray(64)
+                var runCount = 0
+
+                var rx = 0
+                var startC = pixels[rowOff]
+                var x = 2
+                while (x < w && runCount < 63) {
+                    val c = pixels[rowOff + x]
+                    if (colorDist(c, startC) > 32) {
+                        if (x - rx >= 20) {
+                            runStarts[runCount] = rx
+                            runEnds[runCount] = x
+                            runColors[runCount] = startC
+                            runCount++
+                        }
+                        rx = x
+                        startC = c
+                    }
+                    x += 2
+                }
+                if (w - rx >= 20 && runCount < 64) {
+                    runStarts[runCount] = rx
+                    runEnds[runCount] = w
+                    runColors[runCount] = startC
+                    runCount++
+                }
+
+                for (i in 0..(runCount - 6)) {
+                    var contiguous = true
+                    for (k in 0..4) {
+                        if (abs(runStarts[i + k + 1] - runEnds[i + k]) > 4) {
+                            contiguous = false
+                            break
+                        }
+                    }
+                    if (!contiguous) continue
+
+                    var sumW = 0
+                    for (k in 0..5) sumW += (runEnds[i + k] - runStarts[i + k])
+                    val avgS = sumW / 6f
+                    if (avgS < minSq || avgS > maxSq) continue
+
+                    var uniform = true
+                    for (k in 0..5) {
+                        if (abs((runEnds[i + k] - runStarts[i + k]) - avgS) > avgS * 0.18f) {
+                            uniform = false
+                            break
+                        }
+                    }
+                    if (!uniform) continue
+
+                    val c0 = runColors[i]
+                    val c1 = runColors[i + 1]
+                    if (colorDist(c0, c1) < 38) continue
+
+                    var altOk = 0
+                    for (k in 0..5) {
+                        val expected = if (k % 2 == 0) c0 else c1
+                        if (colorDist(runColors[i + k], expected) < 40) altOk++
+                    }
+                    if (altOk == 6) {
+                        val candSize = (avgS * 8f).toInt().let { ((it + 4) / 8) * 8 }
+                        val candLefts = intArrayOf((runStarts[i] - avgS).toInt(), runStarts[i])
+                        for (cl in candLefts) {
+                            if (cl >= -16 && cl + 7.4f * avgS <= w && candSize >= 240) {
+                                val key = (((cl + 32) / 6).toLong() shl 16) or (candSize / 8).toLong()
+                                if (bucketSeen.add(key)) {
+                                    candidates.add(Pair(cl, candSize))
+                                }
+                            }
+                        }
+                    }
+                }
+                y += 16
+            }
+
+            for ((candLeft, candSize) in candidates) {
+                val yMin = (h * 0.10f).toInt()
+                val yMax = (h * 0.90f - candSize * 0.9f).toInt()
+                var t = yMin
+                while (t <= yMax) {
+                    val sc = scoreCandidate(candLeft, t, candSize)
+                    if (sc > bestScore) {
+                        bestScore = sc
+                        bestLeft = candLeft
+                        bestTop = t
+                        bestSize = candSize
+                    }
+                    t += 4
+                }
+            }
+        }
+
+        if (bestTop == -1 || bestSize <= 0) return null
+
+        val refinedTop = refineBoardTop(pixels, w, h, bestLeft, bestTop, bestSize)
+        val refinedLeft = if (bestLeft == 0 && bestSize == w) 0 else refineBoardLeft(pixels, w, h, bestLeft, refinedTop, bestSize)
+        return Rect(refinedLeft, refinedTop, refinedLeft + bestSize, refinedTop + bestSize)
     }
 
-    private fun refineBoardTop(pixels: IntArray, w: Int, h: Int, approxTop: Int): Int {
-        val s = w / 8f
+    private fun refineBoardTop(pixels: IntArray, w: Int, h: Int, left: Int, approxTop: Int, bw: Int): Int {
+        val s = bw / 8f
         val start = max(2, approxTop - 8)
-        val end = min(h - w - 1, approxTop + 8)
+        val end = min(h - bw - 1, approxTop + 8)
         var bestTop = approxTop
         var bestJump = -1
 
@@ -851,7 +964,7 @@ class BoardVisionEngine {
             val insideOff = t * w
             val aboveOff = (t - 2) * w
             for (c in 0..7) {
-                val sx = ((c + 0.15f) * s).toInt().coerceIn(0, w - 1)
+                val sx = (left + (c + 0.15f) * s).toInt().coerceIn(0, w - 1)
                 jump += colorDist(pixels[insideOff + sx], pixels[aboveOff + sx])
             }
             if (jump > bestJump) {
@@ -860,6 +973,28 @@ class BoardVisionEngine {
             }
         }
         return bestTop
+    }
+
+    private fun refineBoardLeft(pixels: IntArray, w: Int, h: Int, approxLeft: Int, top: Int, bw: Int): Int {
+        val s = bw / 8f
+        val start = max(2, approxLeft - 8)
+        val end = min(w - bw - 1, approxLeft + 8)
+        var bestLeft = approxLeft
+        var bestJump = -1
+
+        for (l in start..end) {
+            var jump = 0
+            for (r in 0..7) {
+                val sy = (top + (r + 0.15f) * s).toInt().coerceIn(0, h - 1)
+                val rowOff = sy * w
+                jump += colorDist(pixels[rowOff + l], pixels[rowOff + l - 2])
+            }
+            if (jump > bestJump) {
+                bestJump = jump
+                bestLeft = l
+            }
+        }
+        return bestLeft
     }
 
     private fun sampleSquareBackground(

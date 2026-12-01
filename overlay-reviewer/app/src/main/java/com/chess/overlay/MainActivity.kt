@@ -42,7 +42,7 @@ class MainActivity : AppCompatActivity() {
                     startService(serviceIntent)
                 }
                 updateOverlayToggleButton(true)
-                Toast.makeText(this, "Overlay started! Open a Chess.com game", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Overlay started! Open any chess app", Toast.LENGTH_SHORT).show()
             } else {
                 Toast.makeText(this, "Screen capture permission is required to read the board", Toast.LENGTH_SHORT).show()
             }

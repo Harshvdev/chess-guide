@@ -371,6 +371,10 @@ class ScreenBoardTracker(
             OverlayService.instance?.setBoardVisible(false)
         }
 
+        if (consecutiveNoBoardScans == 15) {
+            vision.resetCalibration()
+        }
+
         if (consecutiveNoBoardScans >= 150 && currentSnapshot != null) {
             Log.i(TAG, "Away from board >30s; clearing active game state")
             evaluationGeneration.incrementAndGet()

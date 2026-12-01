@@ -304,7 +304,7 @@ class OverlayService : Service() {
                 }
             }
         } else {
-            Toast.makeText(this, "Open a Chess.com game first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Open a chess game first", Toast.LENGTH_SHORT).show()
         }
     }
 

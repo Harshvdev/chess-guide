@@ -237,7 +237,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="How it works:\n1. Grant Display over other apps permission above.\n2. Tap Start Overlay Service and allow Screen Capture.\n3. Open Chess.com and start a match against a bot or Play in Person.\n4. The floating icon appears on the board and highlights in Green for best moves or Amber/Gold for stronger alternatives."
+            android:text="How it works:\n1. Grant Display over other apps permission above.\n2. Tap Start Overlay Service and allow Screen Capture.\n3. Open any chess app (Chess.com, Lichess, browser, etc.) and play.\n4. The floating icon appears on the board and highlights in Green for best moves or Amber/Gold for stronger alternatives."
             android:textColor="@color/text_secondary"
             android:textSize="13sp"
             android:lineSpacingExtra="3dp" />
