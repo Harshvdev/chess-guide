@@ -1,0 +1,18 @@
+# Dependencies / runtime
+node_modules/
+.playwright-mcp/
+
+# Stockfish build outputs (keep prebuilt stockfish/stockfish-linux-x86-64-universal)
+stockfish/src/*.o
+stockfish/src/.depend
+stockfish/src/.build_*.txt
+stockfish/src/stockfish
+stockfish/src/*.nnue
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vscode/
+.idea/
