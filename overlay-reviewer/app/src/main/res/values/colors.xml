@@ -1,0 +1,13 @@
+<resources>
+    <color name="primary">#1E232A</color>
+    <color name="primary_variant">#16191E</color>
+    <color name="accent">#4CAF50</color>
+    <color name="background">#121417</color>
+    <color name="surface">#1F242C</color>
+    <color name="text_primary">#EAEAEA</color>
+    <color name="text_secondary">#9DA5B4</color>
+    <color name="best_move_green">#664CAF50</color>
+    <color name="best_move_stroke_green">#CC81C784</color>
+    <color name="alternative_gold">#66FFB300</color>
+    <color name="alternative_stroke_gold">#CCFFD54F</color>
+</resources>

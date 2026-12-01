@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">Chess Reviewer</string>
+    <string name="accessibility_service_desc">Inspects chess board squares in Chess.com to provide real-time retrospective move reviews.</string>
+</resources>
