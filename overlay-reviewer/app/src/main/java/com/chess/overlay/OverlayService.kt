@@ -1,15 +1,20 @@
 package com.chess.overlay
 
+import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.graphics.PixelFormat
+import android.graphics.Rect
+import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
 import android.view.View
@@ -28,6 +33,9 @@ data class MoveReview(
 class OverlayService : Service() {
 
     companion object {
+        const val EXTRA_RESULT_CODE = "media_projection_result_code"
+        const val EXTRA_DATA = "media_projection_data"
+
         @Volatile
         var instance: OverlayService? = null
             private set
@@ -39,6 +47,7 @@ class OverlayService : Service() {
     private lateinit var windowManager: WindowManager
     private var bubbleView: FloatingBubbleView? = null
     private var highlightView: BoardHighlightView? = null
+    private var boardTracker: ScreenBoardTracker? = null
 
     @Volatile
     var isAssistanceActive = true
@@ -48,6 +57,7 @@ class OverlayService : Service() {
         set(value) {
             field = value
             clearReview()
+            boardTracker?.onTimingModeChanged(value)
         }
 
     @Volatile
@@ -82,6 +92,72 @@ class OverlayService : Service() {
         onServiceStateChanged?.invoke(true)
     }
 
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent != null && boardTracker == null) {
+            val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+            val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(EXTRA_DATA, Intent::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(EXTRA_DATA)
+            }
+
+            if (resultCode == Activity.RESULT_OK && data != null) {
+                startScreenTracker(resultCode, data)
+            } else {
+                Log.w(tag, "Missing MediaProjection grant; stopping OverlayService")
+                stopSelf()
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun startScreenTracker(resultCode: Int, data: Intent) {
+        val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+        val projection = try {
+            mpm.getMediaProjection(resultCode, data)
+        } catch (e: Exception) {
+            Log.e(tag, "Failed to obtain MediaProjection", e)
+            stopSelf()
+            return
+        }
+
+        if (projection == null) {
+            stopSelf()
+            return
+        }
+
+        val (width, height, dpi) = getScreenMetrics()
+        val tracker = ScreenBoardTracker(
+            context = this,
+            mediaProjection = projection,
+            screenWidth = width,
+            screenHeight = height,
+            screenDensityDpi = dpi,
+            onProjectionStopped = {
+                mainHandler.post {
+                    stopSelf()
+                }
+            }
+        )
+        tracker.timingMode = timingMode
+        boardTracker = tracker
+        tracker.start()
+    }
+
+    private fun getScreenMetrics(): Triple<Int, Int, Int> {
+        val dpi = resources.displayMetrics.densityDpi
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = windowManager.currentWindowMetrics.bounds
+            Triple(bounds.width(), bounds.height(), dpi)
+        } else {
+            val dm = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.getRealMetrics(dm)
+            Triple(dm.widthPixels, dm.heightPixels, dm.densityDpi)
+        }
+    }
+
     private fun startForegroundServiceNotification() {
         val channelId = "chess_overlay_channel"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -96,12 +172,16 @@ class OverlayService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Chess Reviewer Running")
-            .setContentText("Tap floating icon to toggle best move outline")
+            .setContentText("Tap floating icon during a chess game to toggle best move outline")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
 
-        startForeground(1001, notification)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(1001, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+        } else {
+            startForeground(1001, notification)
+        }
     }
 
     private fun setupOverlayViews(): Boolean {
@@ -123,7 +203,11 @@ class OverlayService : Service() {
             }
         }
 
-        val hlView = BoardHighlightView(this)
+        val hlView = BoardHighlightView(this).apply {
+            visibility = View.GONE
+        }
+
+        val (screenW, screenH, _) = getScreenMetrics()
         val bubbleSizePx = (54 * resources.displayMetrics.density).toInt()
         val bubbleParams = WindowManager.LayoutParams(
             bubbleSizePx,
@@ -134,21 +218,18 @@ class OverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = resources.displayMetrics.widthPixels - bubbleSizePx - 20
-            y = (resources.displayMetrics.heightPixels * 0.35f).toInt()
+            x = screenW - bubbleSizePx - 24
+            // Place below the chess board by default so no squares are occluded
+            y = (screenH * 0.765f).toInt()
         }
 
         val bView = FloatingBubbleView(this, windowManager, bubbleParams).apply {
             onClickListener = { onBubbleClicked() }
             onLongClickListener = { toggleAssistance() }
+            visibility = View.GONE
         }
 
-        val initialVisible = ChessAccessibilityService.instance?.hasActiveBoard ?: true
-        isBoardVisible = initialVisible
-        bView.visibility = if (initialVisible) View.VISIBLE else View.GONE
-        if (!initialVisible) {
-            hlView.visibility = View.GONE
-        }
+        isBoardVisible = false
 
         return try {
             windowManager.addView(hlView, hlParams)
@@ -163,6 +244,16 @@ class OverlayService : Service() {
             } catch (_: Exception) {}
             false
         }
+    }
+
+    fun getBubbleScreenRect(): Rect? {
+        val b = bubbleView ?: return null
+        if (b.visibility != View.VISIBLE || b.width <= 0 || b.height <= 0) return null
+        val loc = IntArray(2)
+        b.getLocationOnScreen(loc)
+        // Add small padding so anti-aliased bubble shadow is also ignored
+        val pad = 8
+        return Rect(loc[0] - pad, loc[1] - pad, loc[0] + b.width + pad, loc[1] + b.height + pad)
     }
 
     private fun onBubbleClicked() {
@@ -192,15 +283,19 @@ class OverlayService : Service() {
             return
         }
 
-        val service = ChessAccessibilityService.instance
-        if (service != null) {
+        val tracker = boardTracker
+        if (tracker != null && tracker.hasActiveBoard) {
+            if (!tracker.hasSnapshot) {
+                Toast.makeText(this, "Custom theme: start a new game from move 1 to calibrate", Toast.LENGTH_SHORT).show()
+                return
+            }
             val msg = if (timingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
                 "Finding best move..."
             } else {
                 "Evaluating current position..."
             }
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-            service.evaluateCurrentBoardForReview { liveReview ->
+            tracker.evaluateCurrentBoardForReview { liveReview ->
                 mainHandler.post {
                     if (!isAssistanceActive) return@post
                     currentReview = liveReview
@@ -209,12 +304,7 @@ class OverlayService : Service() {
                 }
             }
         } else {
-            val emptyMsg = if (timingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
-                "Scanning chessboard..."
-            } else {
-                "Play a move first to see review"
-            }
-            Toast.makeText(this, emptyMsg, Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Open a Chess.com game first", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -272,9 +362,9 @@ class OverlayService : Service() {
 
     private fun showReview(review: MoveReview) {
         if (!isBoardVisible) return
-        val service = ChessAccessibilityService.instance ?: return
-        val fromBounds = service.getSquareBounds(review.fromSquare)
-        val toBounds = service.getSquareBounds(review.toSquare)
+        val tracker = boardTracker ?: return
+        val fromBounds = tracker.getSquareBounds(review.fromSquare)
+        val toBounds = tracker.getSquareBounds(review.toSquare)
 
         Log.i(tag, "showReview: fromSq=${review.fromSquare} ($fromBounds), toSq=${review.toSquare} ($toBounds), isBest=${review.isBestMove}")
         highlightView?.showHighlight(fromBounds, toBounds, review.isBestMove)
@@ -294,6 +384,8 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        boardTracker?.stop()
+        boardTracker = null
         if (instance == this) {
             instance = null
             onServiceStateChanged?.invoke(false)

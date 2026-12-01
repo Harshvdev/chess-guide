@@ -130,31 +130,13 @@
                         android:textSize="12sp" />
                 </LinearLayout>
 
-                <!-- Accessibility Permission -->
-                <LinearLayout
+                <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal">
-
-                    <TextView
-                        android:id="@+id/tvAccessibilityStatus"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="Accessibility Service: Disabled"
-                        android:textColor="@color/text_primary"
-                        android:textSize="14sp" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnGrantAccessibility"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Enable"
-                        android:textColor="@color/text_primary"
-                        android:textSize="12sp" />
-                </LinearLayout>
+                    android:text="Screen Capture permission is requested per session when you tap Start Overlay Service. No Accessibility Service is used."
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
 
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -255,7 +237,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="How it works:\n1. Enable the Accessibility Service and Overlay permission above.\n2. Tap Start Overlay Service.\n3. Open Chess.com and play a match against a bot.\n4. When you play your move, the overlay highlights in Soft Green if you played the engine's best move, or in Amber/Gold showing what the best move was."
+            android:text="How it works:\n1. Grant Display over other apps permission above.\n2. Tap Start Overlay Service and allow Screen Capture.\n3. Open Chess.com and start a match against a bot or Play in Person.\n4. The floating icon appears on the board and highlights in Green for best moves or Amber/Gold for stronger alternatives."
             android:textColor="@color/text_secondary"
             android:textSize="13sp"
             android:lineSpacingExtra="3dp" />

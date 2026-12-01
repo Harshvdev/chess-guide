@@ -1,15 +1,15 @@
 package com.chess.overlay
 
 import android.Manifest
-import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.view.accessibility.AccessibilityManager
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -26,8 +26,26 @@ class MainActivity : AppCompatActivity() {
     private var engine: ChessEngine? = null
 
     private val requestNotificationPermission =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ ->
-            // Foreground service works either way; notification just displays status if granted.
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    private val requestScreenCapture =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val data = result.data
+            if (result.resultCode == Activity.RESULT_OK && data != null) {
+                val serviceIntent = Intent(this, OverlayService::class.java).apply {
+                    putExtra(OverlayService.EXTRA_RESULT_CODE, result.resultCode)
+                    putExtra(OverlayService.EXTRA_DATA, data)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent)
+                } else {
+                    startService(serviceIntent)
+                }
+                updateOverlayToggleButton(true)
+                Toast.makeText(this, "Overlay started! Open a Chess.com game", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Screen capture permission is required to read the board", Toast.LENGTH_SHORT).show()
+            }
         }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -36,7 +54,6 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         applySystemBarInsets()
-
         engine = ChessEngine(applicationContext)
 
         setupButtons()
@@ -86,11 +103,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnGrantAccessibility.setOnClickListener {
-            val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-            startActivity(intent)
-        }
-
         binding.btnTestEngine.setOnClickListener {
             binding.tvEngineStatus.text = "Evaluating startpos with Stockfish..."
             lifecycleScope.launch {
@@ -111,20 +123,13 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (OverlayService.instance != null) {
-                val intent = Intent(this, OverlayService::class.java)
-                stopService(intent)
+                stopService(Intent(this, OverlayService::class.java))
                 updateOverlayToggleButton(false)
                 Toast.makeText(this, "Overlay stopped", Toast.LENGTH_SHORT).show()
             } else {
                 maybeRequestNotificationPermission()
-                val intent = Intent(this, OverlayService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-                updateOverlayToggleButton(true)
-                Toast.makeText(this, "Overlay started! Open Chess.com now", Toast.LENGTH_SHORT).show()
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                requestScreenCapture.launch(mpm.createScreenCaptureIntent())
             }
         }
     }
@@ -158,7 +163,6 @@ class MainActivity : AppCompatActivity() {
 
             PreferencesManager.setTimingMode(this, selectedMode)
             OverlayService.instance?.timingMode = selectedMode
-            ChessAccessibilityService.instance?.timingMode = selectedMode
 
             val msg = if (selectedMode == PreferencesManager.TimingMode.BEFORE_TURN) {
                 "Set to: Before your turn (Hint mode)"
@@ -177,14 +181,6 @@ class MainActivity : AppCompatActivity() {
             "Display over other apps: Not Granted"
         }
         binding.btnGrantOverlay.isEnabled = !hasOverlay
-
-        val hasA11y = isAccessibilityServiceEnabled(this, ChessAccessibilityService::class.java)
-        binding.tvAccessibilityStatus.text = if (hasA11y) {
-            "Accessibility Service: Enabled"
-        } else {
-            "Accessibility Service: Disabled"
-        }
-        binding.btnGrantAccessibility.isEnabled = !hasA11y
 
         updateOverlayToggleButton(OverlayService.instance != null)
     }
@@ -207,19 +203,6 @@ class MainActivity : AppCompatActivity() {
                 binding.tvEngineStatus.text = "Stockfish engine could not be initialized."
             }
         }
-    }
-
-    private fun isAccessibilityServiceEnabled(context: Context, serviceClass: Class<*>): Boolean {
-        val am = context.getSystemService(Context.ACCESSIBILITY_SERVICE) as AccessibilityManager
-        val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_GENERIC)
-        for (service in enabledServices) {
-            if (service.resolveInfo.serviceInfo.packageName == context.packageName &&
-                service.resolveInfo.serviceInfo.name == serviceClass.name
-            ) {
-                return true
-            }
-        }
-        return false
     }
 
     override fun onDestroy() {
