@@ -58,6 +58,7 @@ class MainActivity : AppCompatActivity() {
 
         setupButtons()
         setupTimingMode()
+        setupOpeningPicker()
         checkEngineAsync()
     }
 
@@ -78,16 +79,23 @@ class MainActivity : AppCompatActivity() {
                 updateOverlayToggleButton(running)
             }
         }
+        OverlayService.onOpeningSelectionChanged = { _, _ ->
+            runOnUiThread {
+                updateOpeningSummary()
+            }
+        }
     }
 
     override fun onStop() {
         super.onStop()
         OverlayService.onServiceStateChanged = null
+        OverlayService.onOpeningSelectionChanged = null
     }
 
     override fun onResume() {
         super.onResume()
         updatePermissionStates()
+        updateOpeningSummary()
     }
 
     private fun setupButtons() {
@@ -170,6 +178,73 @@ class MainActivity : AppCompatActivity() {
                 "Set to: After your turn (Review mode)"
             }
             Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun setupOpeningPicker() {
+        updateOpeningSummary()
+        binding.btnSelectOpening.setOnClickListener {
+            val openings = OpeningBook.ensureLoaded(this)
+            val labels = mutableListOf("Free play (Stockfish)")
+            for (op in openings) {
+                val side = if (op.isForWhite) "White" else "Black"
+                labels.add("${op.name} ($side · ${op.variations.size} lines)")
+            }
+
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Choose Opening")
+                .setItems(labels.toTypedArray()) { _, which ->
+                    if (which == 0) {
+                        applyOpeningSelection(null, null)
+                    } else {
+                        val op = openings[which - 1]
+                        showVariationPicker(op)
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    private fun showVariationPicker(op: OpeningDefinition) {
+        val varLabels = mutableListOf("Auto (Main line + sidelines)")
+        for (v in op.variations) {
+            val star = if (v.isMain) "★ " else ""
+            varLabels.add("$star${v.name}")
+        }
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("${op.name} — Variation")
+            .setItems(varLabels.toTypedArray()) { _, idx ->
+                val variationId = if (idx == 0) null else op.variations[idx - 1].id
+                applyOpeningSelection(op.id, variationId)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun applyOpeningSelection(openingId: String?, variationId: String?) {
+        val svc = OverlayService.instance
+        if (svc != null) {
+            svc.setSelectedOpening(openingId, variationId)
+        } else {
+            PreferencesManager.setSelectedOpening(this, openingId, variationId)
+        }
+        updateOpeningSummary()
+    }
+
+    private fun updateOpeningSummary() {
+        val opId = PreferencesManager.getSelectedOpeningId(this)
+        val varId = PreferencesManager.getSelectedVariationId(this)
+        binding.tvSelectedOpening.text = if (opId.isNullOrBlank()) {
+            "Free play (Stockfish)"
+        } else {
+            val op = OpeningBook.findOpening(this, opId)
+            val v = OpeningBook.findVariation(this, opId, varId)
+            when {
+                op != null && v != null -> "${op.name} · ${v.name}"
+                op != null -> "${op.name} (Auto)"
+                else -> "Free play (Stockfish)"
+            }
         }
     }
 

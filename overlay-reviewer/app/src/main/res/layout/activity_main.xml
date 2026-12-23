@@ -220,6 +220,64 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- Opening Repertoire Card -->
+        <com.google.android.material.card.MaterialCardView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            app:cardBackgroundColor="@color/surface"
+            app:cardCornerRadius="14dp"
+            app:cardElevation="0dp"
+            app:strokeColor="#2E3440"
+            app:strokeWidth="1dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Opening Repertoire"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSelectedOpening"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="Free play (Stockfish)"
+                    android:textColor="@color/text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="Long-press the floating bubble during a game to switch openings, pin a variation, or disable assistance."
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSelectOpening"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Choose Opening"
+                    android:textColor="@color/text_primary"
+                    android:textSize="12sp"
+                    app:backgroundTint="@color/surface"
+                    app:strokeColor="#00B0FF"
+                    app:strokeWidth="1dp" />
+
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
         <!-- Start / Stop Button -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnToggleOverlay"
@@ -237,7 +295,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="How it works:\n1. Grant Display over other apps permission above.\n2. Tap Start Overlay Service and allow Screen Capture.\n3. Open any chess app (Chess.com, Lichess, browser, etc.) and play.\n4. The floating icon appears on the board and highlights in Green for best moves or Amber/Gold for stronger alternatives."
+            android:text="How it works:\n1. Grant Display over other apps permission above.\n2. Tap Start Overlay Service and allow Screen Capture.\n3. Open any chess app (Chess.com, Lichess, browser, etc.) and play.\n4. Long-press the floating bubble to select an opening (London System &amp; more) or return to Free play.\n5. Opening moves highlight in Cyan/Blue, Stockfish best moves in Green, and alternatives in Amber/Gold."
             android:textColor="@color/text_secondary"
             android:textSize="13sp"
             android:lineSpacingExtra="3dp" />

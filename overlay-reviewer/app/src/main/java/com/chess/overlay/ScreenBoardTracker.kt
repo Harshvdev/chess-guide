@@ -65,6 +65,22 @@ class ScreenBoardTracker(
     var timingMode: PreferencesManager.TimingMode = PreferencesManager.getTimingMode(context)
 
     @Volatile
+    var selectedOpeningId: String? = PreferencesManager.getSelectedOpeningId(context)
+
+    @Volatile
+    var selectedVariationId: String? = PreferencesManager.getSelectedVariationId(context)
+
+    private val effectiveTimingMode: PreferencesManager.TimingMode
+        get() = if (!selectedOpeningId.isNullOrBlank()) {
+            PreferencesManager.TimingMode.BEFORE_TURN
+        } else {
+            timingMode
+        }
+
+    val currentUserIsWhite: Boolean
+        get() = userIsWhite
+
+    @Volatile
     var hasActiveBoard: Boolean = false
         private set
 
@@ -143,15 +159,31 @@ class ScreenBoardTracker(
         engine.stopEngine()
     }
 
+    fun getBoardBounds(): Rect = Rect(boardBounds)
+
     fun getSquareBounds(sq: String): Rect {
         val bb = boardBounds
         return ChessBoardState.getSquareRect(sq, bb.left, bb.top, bb.right, bb.bottom, userIsWhite)
     }
 
+    fun onOpeningSelectionChanged(openingId: String?, variationId: String?) {
+        selectedOpeningId = openingId
+        selectedVariationId = variationId
+        evaluationGeneration.incrementAndGet()
+        if (effectiveTimingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
+            trackerScope.launch {
+                val snap = scanMutex.withLock { currentSnapshot }
+                if (snap != null && snap.sideToMoveIsWhite == userIsWhite) {
+                    evaluateSnapshotAsync(snap, isBestHighlight = true)
+                }
+            }
+        }
+    }
+
     fun onTimingModeChanged(newMode: PreferencesManager.TimingMode) {
         timingMode = newMode
         evaluationGeneration.incrementAndGet()
-        if (newMode == PreferencesManager.TimingMode.BEFORE_TURN) {
+        if (effectiveTimingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
             trackerScope.launch {
                 val snap = scanMutex.withLock { currentSnapshot }
                 if (snap != null && snap.sideToMoveIsWhite == userIsWhite) {
@@ -167,7 +199,7 @@ class ScreenBoardTracker(
             if (snap != null) {
                 evaluateSnapshotAsync(
                     snap,
-                    isBestHighlight = (timingMode == PreferencesManager.TimingMode.BEFORE_TURN),
+                    isBestHighlight = (effectiveTimingMode == PreferencesManager.TimingMode.BEFORE_TURN),
                     onResult = onResult
                 )
             }
@@ -210,7 +242,7 @@ class ScreenBoardTracker(
                     Log.i(TAG, "Starting position calibrated (userIsWhite=$userIsWhite)")
                     resetGameState(startBoard, sideToMoveIsWhite = true, knownTurn = true)
                     OverlayService.instance?.clearReview()
-                    if (timingMode == PreferencesManager.TimingMode.BEFORE_TURN && userIsWhite) {
+                    if (effectiveTimingMode == PreferencesManager.TimingMode.BEFORE_TURN && userIsWhite) {
                         evaluateSnapshotAsync(currentSnapshot!!, isBestHighlight = true)
                     }
                 }
@@ -234,7 +266,7 @@ class ScreenBoardTracker(
                     TAG,
                     "Mid-game board reconstructed (theme=${recon.themeName}, score=${"%.3f".format(recon.avgScore)}, userIsWhite=$userIsWhite, sideToMove=${if (recon.sideToMoveIsWhite) 'w' else 'b'})"
                 )
-                if (timingMode == PreferencesManager.TimingMode.BEFORE_TURN && recon.sideToMoveIsWhite == userIsWhite) {
+                if (effectiveTimingMode == PreferencesManager.TimingMode.BEFORE_TURN && recon.sideToMoveIsWhite == userIsWhite) {
                     evaluateSnapshotAsync(currentSnapshot!!, isBestHighlight = true)
                 }
                 return
@@ -267,7 +299,7 @@ class ScreenBoardTracker(
                 turnKnown = true
                 evaluationGeneration.incrementAndGet()
                 OverlayService.instance?.clearReview()
-                if (timingMode == PreferencesManager.TimingMode.BEFORE_TURN && restored.sideToMoveIsWhite == userIsWhite) {
+                if (effectiveTimingMode == PreferencesManager.TimingMode.BEFORE_TURN && restored.sideToMoveIsWhite == userIsWhite) {
                     evaluateSnapshotAsync(restored, isBestHighlight = true)
                 }
                 return
@@ -286,7 +318,7 @@ class ScreenBoardTracker(
                     turnKnown = true
                     OverlayService.instance?.dismissHighlight()
 
-                    if (timingMode == PreferencesManager.TimingMode.AFTER_TURN) {
+                    if (effectiveTimingMode == PreferencesManager.TimingMode.AFTER_TURN) {
                         evaluateUserMoveAsync(prev, userMove)
                     } else {
                         evaluationGeneration.incrementAndGet()
@@ -304,7 +336,7 @@ class ScreenBoardTracker(
                     recordSnapshot(nextSnap)
                     turnKnown = true
 
-                    if (timingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
+                    if (effectiveTimingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
                         OverlayService.instance?.clearReview()
                         evaluateSnapshotAsync(nextSnap, isBestHighlight = true)
                     }
@@ -328,7 +360,7 @@ class ScreenBoardTracker(
                 turnKnown = true
                 Log.i(TAG, "Two consecutive moves detected: ${firstMove.uci} then ${secondMove.uci}")
 
-                if (timingMode == PreferencesManager.TimingMode.AFTER_TURN) {
+                if (effectiveTimingMode == PreferencesManager.TimingMode.AFTER_TURN) {
                     if (actualFirstWhite == userIsWhite) {
                         evaluateUserMoveAsync(prev, firstMove)
                     } else {
@@ -544,6 +576,32 @@ class ScreenBoardTracker(
         if (!overlay.isAssistanceActive) return
 
         val gen = evaluationGeneration.incrementAndGet()
+        val opId = selectedOpeningId
+        val varId = selectedVariationId
+
+        if (!opId.isNullOrBlank()) {
+            val bookMatch = OpeningBook.findBookMove(context, snapshot, opId, varId)
+            if (bookMatch != null) {
+                Log.i(TAG, "Book move matched: ${bookMatch.opening.name} / ${bookMatch.variation.name} -> ${bookMatch.uci} (${bookMatch.san})")
+                val rev = MoveReview(
+                    fromSquare = bookMatch.from,
+                    toSquare = bookMatch.to,
+                    isBestMove = true,
+                    userMoveUci = "",
+                    bestMoveUci = bookMatch.uci,
+                    isBookMove = true,
+                    isOutOfBook = false,
+                    label = bookMatch.displayLabel
+                )
+                if (onResult != null) {
+                    onResult(rev)
+                } else {
+                    overlay.setLatestReview(rev)
+                }
+                return
+            }
+        }
+
         val activeColor = if (snapshot.sideToMoveIsWhite) 'w' else 'b'
         val fen = ChessBoardState.toFen(
             board = snapshot.board,
@@ -552,6 +610,7 @@ class ScreenBoardTracker(
             enPassantTarget = snapshot.enPassantTarget,
             fullmoveNumber = snapshot.fullmoveNumber
         )
+        val outOfBook = !opId.isNullOrBlank()
 
         trackerScope.launch {
             overlay.setThinking(true)
@@ -564,8 +623,17 @@ class ScreenBoardTracker(
             overlay.setThinking(false)
 
             if (result != null) {
-                Log.i(TAG, "Live position evaluated ($activeColor): bestMove=${result.bestMoveUci} (from ${result.from} to ${result.to})")
-                val rev = MoveReview(result.from, result.to, isBestMove = isBestHighlight, "", result.bestMoveUci)
+                Log.i(TAG, "Live position evaluated ($activeColor): bestMove=${result.bestMoveUci} (from ${result.from} to ${result.to}), outOfBook=$outOfBook")
+                val rev = MoveReview(
+                    fromSquare = result.from,
+                    toSquare = result.to,
+                    isBestMove = isBestHighlight,
+                    userMoveUci = "",
+                    bestMoveUci = result.bestMoveUci,
+                    isBookMove = false,
+                    isOutOfBook = outOfBook,
+                    label = if (outOfBook) "Out of book · Stockfish" else null
+                )
                 if (onResult != null) {
                     onResult(rev)
                 } else {

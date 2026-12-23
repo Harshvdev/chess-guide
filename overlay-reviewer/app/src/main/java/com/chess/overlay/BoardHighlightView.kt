@@ -5,6 +5,7 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.RectF
@@ -18,8 +19,28 @@ class BoardHighlightView(context: Context) : View(context) {
         strokeWidth = 10f
     }
 
+    private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xDD10151C.toInt()
+        style = Paint.Style.FILL
+    }
+
+    private val labelBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3f
+    }
+
+    private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textSize = 13f * context.resources.displayMetrics.density
+        textAlign = Paint.Align.CENTER
+        isFakeBoldText = true
+    }
+
     private val fromRectF = RectF()
     private val toRectF = RectF()
+    private val boardRectF = RectF()
+    private val labelRectF = RectF()
+    private var labelText: String? = null
     private var hasHighlight = false
     private var alphaRatio = 1f
 
@@ -37,26 +58,31 @@ class BoardHighlightView(context: Context) : View(context) {
     fun showHighlight(
         fromBounds: Rect,
         toBounds: Rect,
-        isBestMove: Boolean
+        isBestMove: Boolean,
+        isBookMove: Boolean = false,
+        isOutOfBook: Boolean = false,
+        label: String? = null,
+        boardBounds: Rect? = null
     ) {
         dismissAnimator?.cancel()
         dismissAnimator = null
         alphaRatio = 1f
 
-        if (isBestMove) {
-            // Bright vibrant green outline for best move / hint
-            strokePaint.color = 0xFF00E676.toInt()
-        } else {
-            // Bright vibrant gold outline for recommended alternative
-            strokePaint.color = 0xFFFFC107.toInt()
+        val outlineColor = when {
+            isBookMove -> 0xFF00B0FF.toInt()     // Cyan/blue for opening book moves
+            isBestMove -> 0xFF00E676.toInt()     // Bright green for best move / hint
+            else -> 0xFFFFC107.toInt()           // Amber/gold for alternative
         }
+        strokePaint.color = outlineColor
+        labelBorderPaint.color = if (isOutOfBook) 0xFFFFB300.toInt() else outlineColor
+        labelText = label?.takeIf { it.isNotBlank() }
 
         val loc = IntArray(2)
         getLocationOnScreen(loc)
         val vx = loc[0]
         val vy = loc[1]
 
-        Log.i("BoardHighlightView", "showOutline: viewLoc=($vx, $vy), from=$fromBounds, to=$toBounds, isBest=$isBestMove")
+        Log.i("BoardHighlightView", "showOutline: from=$fromBounds, to=$toBounds, isBest=$isBestMove, isBook=$isBookMove, label=$labelText")
 
         fromRectF.set(
             (fromBounds.left - vx).toFloat(),
@@ -70,6 +96,16 @@ class BoardHighlightView(context: Context) : View(context) {
             (toBounds.right - vx).toFloat(),
             (toBounds.bottom - vy).toFloat()
         )
+        if (boardBounds != null) {
+            boardRectF.set(
+                (boardBounds.left - vx).toFloat(),
+                (boardBounds.top - vy).toFloat(),
+                (boardBounds.right - vx).toFloat(),
+                (boardBounds.bottom - vy).toFloat()
+            )
+        } else {
+            boardRectF.setEmpty()
+        }
 
         hasHighlight = true
         visibility = VISIBLE
@@ -84,6 +120,8 @@ class BoardHighlightView(context: Context) : View(context) {
         alphaRatio = 1f
         fromRectF.setEmpty()
         toRectF.setEmpty()
+        boardRectF.setEmpty()
+        labelText = null
     }
 
     fun dismiss() {
@@ -110,6 +148,8 @@ class BoardHighlightView(context: Context) : View(context) {
                     alphaRatio = 1f
                     fromRectF.setEmpty()
                     toRectF.setEmpty()
+                    boardRectF.setEmpty()
+                    labelText = null
                     onDismissListener?.invoke()
                 }
             })
@@ -132,6 +172,39 @@ class BoardHighlightView(context: Context) : View(context) {
 
         if (!toRectF.isEmpty) {
             canvas.drawRoundRect(toRectF, cornerRadius, cornerRadius, strokePaint)
+        }
+
+        val txt = labelText
+        if (!txt.isNullOrEmpty() && !boardRectF.isEmpty) {
+            val density = resources.displayMetrics.density
+            val padH = 14f * density
+            val padV = 7f * density
+            val textW = labelTextPaint.measureText(txt)
+            val fm = labelTextPaint.fontMetrics
+            val textH = fm.descent - fm.ascent
+            val pillW = (textW + padH * 2f).coerceAtMost(boardRectF.width())
+            val pillH = textH + padV * 2f
+            val cx = boardRectF.centerX()
+
+            // Place pill just above the board, or below if too close to the top of screen
+            val margin = 10f * density
+            val topY = if (boardRectF.top - pillH - margin >= 24f * density) {
+                boardRectF.top - pillH - margin
+            } else {
+                boardRectF.bottom + margin
+            }
+
+            labelRectF.set(cx - pillW / 2f, topY, cx + pillW / 2f, topY + pillH)
+            labelBgPaint.alpha = (0xDD * alphaRatio).toInt()
+            labelBorderPaint.alpha = (0xFF * alphaRatio).toInt()
+            labelTextPaint.alpha = (0xFF * alphaRatio).toInt()
+
+            val pillRadius = pillH / 2f
+            canvas.drawRoundRect(labelRectF, pillRadius, pillRadius, labelBgPaint)
+            canvas.drawRoundRect(labelRectF, pillRadius, pillRadius, labelBorderPaint)
+
+            val baseline = labelRectF.centerY() - (fm.ascent + fm.descent) / 2f
+            canvas.drawText(txt, cx, baseline, labelTextPaint)
         }
     }
 }

@@ -27,7 +27,10 @@ data class MoveReview(
     val toSquare: String,
     val isBestMove: Boolean,
     val userMoveUci: String,
-    val bestMoveUci: String
+    val bestMoveUci: String,
+    val isBookMove: Boolean = false,
+    val isOutOfBook: Boolean = false,
+    val label: String? = null
 )
 
 class OverlayService : Service() {
@@ -41,16 +44,26 @@ class OverlayService : Service() {
             private set
 
         var onServiceStateChanged: ((Boolean) -> Unit)? = null
+        var onOpeningSelectionChanged: ((openingId: String?, variationId: String?) -> Unit)? = null
     }
 
     private val tag = "OverlayService"
     private lateinit var windowManager: WindowManager
     private var bubbleView: FloatingBubbleView? = null
     private var highlightView: BoardHighlightView? = null
+    private var selectorOverlay: OpeningSelectorOverlay? = null
     private var boardTracker: ScreenBoardTracker? = null
 
     @Volatile
     var isAssistanceActive = true
+        private set
+
+    @Volatile
+    var selectedOpeningId: String? = null
+        private set
+
+    @Volatile
+    var selectedVariationId: String? = null
         private set
 
     var timingMode: PreferencesManager.TimingMode = PreferencesManager.TimingMode.AFTER_TURN
@@ -74,6 +87,10 @@ class OverlayService : Service() {
         super.onCreate()
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         timingMode = PreferencesManager.getTimingMode(this)
+        isAssistanceActive = PreferencesManager.isAssistanceEnabled(this)
+        selectedOpeningId = PreferencesManager.getSelectedOpeningId(this)
+        selectedVariationId = PreferencesManager.getSelectedVariationId(this)
+        selectorOverlay = OpeningSelectorOverlay(this, windowManager)
 
         startForegroundServiceNotification()
 
@@ -141,6 +158,8 @@ class OverlayService : Service() {
             }
         )
         tracker.timingMode = timingMode
+        tracker.selectedOpeningId = selectedOpeningId
+        tracker.selectedVariationId = selectedVariationId
         boardTracker = tracker
         tracker.start()
     }
@@ -172,7 +191,7 @@ class OverlayService : Service() {
 
         val notification: Notification = NotificationCompat.Builder(this, channelId)
             .setContentTitle("Chess Reviewer Running")
-            .setContentText("Tap floating icon during a chess game to toggle best move outline")
+            .setContentText("Tap bubble for hint · Long-press bubble to pick opening")
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .build()
@@ -224,8 +243,9 @@ class OverlayService : Service() {
         }
 
         val bView = FloatingBubbleView(this, windowManager, bubbleParams).apply {
+            isAssistanceActive = this@OverlayService.isAssistanceActive
             onClickListener = { onBubbleClicked() }
-            onLongClickListener = { toggleAssistance() }
+            onLongClickListener = { showOpeningSelector() }
             visibility = View.GONE
         }
 
@@ -251,14 +271,57 @@ class OverlayService : Service() {
         if (b.visibility != View.VISIBLE || b.width <= 0 || b.height <= 0) return null
         val loc = IntArray(2)
         b.getLocationOnScreen(loc)
-        // Add small padding so anti-aliased bubble shadow is also ignored
         val pad = 8
         return Rect(loc[0] - pad, loc[1] - pad, loc[0] + b.width + pad, loc[1] + b.height + pad)
     }
 
+    fun setSelectedOpening(openingId: String?, variationId: String?) {
+        selectedOpeningId = openingId?.takeIf { it.isNotBlank() }
+        selectedVariationId = if (selectedOpeningId != null) variationId?.takeIf { it.isNotBlank() } else null
+        PreferencesManager.setSelectedOpening(this, selectedOpeningId, selectedVariationId)
+
+        if (!isAssistanceActive && selectedOpeningId != null) {
+            isAssistanceActive = true
+            PreferencesManager.setAssistanceEnabled(this, true)
+            bubbleView?.isAssistanceActive = true
+        }
+
+        clearReview()
+        boardTracker?.onOpeningSelectionChanged(selectedOpeningId, selectedVariationId)
+        onOpeningSelectionChanged?.invoke(selectedOpeningId, selectedVariationId)
+
+        val toastMsg = if (selectedOpeningId == null) {
+            "Free play (Stockfish)"
+        } else {
+            val op = OpeningBook.findOpening(this, selectedOpeningId)
+            val v = OpeningBook.findVariation(this, selectedOpeningId, selectedVariationId)
+            if (op != null && v != null) "${op.name}: ${v.name}"
+            else if (op != null) "${op.name} (Auto)"
+            else "Opening selected"
+        }
+        Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showOpeningSelector() {
+        val tracker = boardTracker
+        val detectedWhite = tracker?.currentUserIsWhite ?: true
+        selectorOverlay?.show(
+            detectedUserIsWhite = detectedWhite,
+            selectedOpeningId = selectedOpeningId,
+            selectedVariationId = selectedVariationId,
+            isAssistanceActive = isAssistanceActive,
+            onSelectOpening = { openingId, variationId ->
+                setSelectedOpening(openingId, variationId)
+            },
+            onToggleAssistance = {
+                toggleAssistance()
+            }
+        )
+    }
+
     private fun onBubbleClicked() {
         if (!isAssistanceActive) {
-            Toast.makeText(this, "Assistant paused (long-press to resume)", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Assistant disabled (long-press to open menu)", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -278,7 +341,7 @@ class OverlayService : Service() {
 
         val review = currentReview
         if (review != null) {
-            Log.i(tag, "$timingMode: Showing move from=${review.fromSquare} to=${review.toSquare}")
+            Log.i(tag, "Showing move from=${review.fromSquare} to=${review.toSquare} book=${review.isBookMove}")
             showReview(review)
             return
         }
@@ -289,7 +352,9 @@ class OverlayService : Service() {
                 Toast.makeText(this, "Custom theme: start a new game from move 1 to calibrate", Toast.LENGTH_SHORT).show()
                 return
             }
-            val msg = if (timingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
+            val msg = if (!selectedOpeningId.isNullOrBlank()) {
+                "Checking opening book..."
+            } else if (timingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
                 "Finding best move..."
             } else {
                 "Evaluating current position..."
@@ -310,22 +375,25 @@ class OverlayService : Service() {
 
     private fun toggleAssistance() {
         isAssistanceActive = !isAssistanceActive
+        PreferencesManager.setAssistanceEnabled(this, isAssistanceActive)
         bubbleView?.isAssistanceActive = isAssistanceActive
         if (!isAssistanceActive) {
             pendingShowOnReady = false
             highlightView?.dismiss()
-            Toast.makeText(this, "Chess Reviewer paused", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Chess Reviewer disabled", Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(this, "Chess Reviewer active", Toast.LENGTH_SHORT).show()
+            boardTracker?.onOpeningSelectionChanged(selectedOpeningId, selectedVariationId)
         }
     }
 
     fun setLatestReview(review: MoveReview) {
-        Log.i(tag, "Latest review updated: from=${review.fromSquare}, to=${review.toSquare}, isBest=${review.isBestMove}")
+        Log.i(tag, "Latest review updated: from=${review.fromSquare}, to=${review.toSquare}, book=${review.isBookMove}, isBest=${review.isBestMove}")
         mainHandler.post {
             currentReview = review
             bubbleView?.hasReviewAvailable = true
-            if (pendingShowOnReady) {
+            val autoShow = !selectedOpeningId.isNullOrBlank()
+            if (pendingShowOnReady || autoShow) {
                 pendingShowOnReady = false
                 if (isAssistanceActive) {
                     showReview(review)
@@ -356,6 +424,7 @@ class OverlayService : Service() {
                 pendingShowOnReady = false
                 bubbleView?.visibility = View.GONE
                 highlightView?.dismissImmediate()
+                selectorOverlay?.dismiss()
             }
         }
     }
@@ -365,9 +434,18 @@ class OverlayService : Service() {
         val tracker = boardTracker ?: return
         val fromBounds = tracker.getSquareBounds(review.fromSquare)
         val toBounds = tracker.getSquareBounds(review.toSquare)
+        val boardBounds = tracker.getBoardBounds()
 
-        Log.i(tag, "showReview: fromSq=${review.fromSquare} ($fromBounds), toSq=${review.toSquare} ($toBounds), isBest=${review.isBestMove}")
-        highlightView?.showHighlight(fromBounds, toBounds, review.isBestMove)
+        Log.i(tag, "showReview: fromSq=${review.fromSquare} ($fromBounds), toSq=${review.toSquare} ($toBounds), book=${review.isBookMove}")
+        highlightView?.showHighlight(
+            fromBounds = fromBounds,
+            toBounds = toBounds,
+            isBestMove = review.isBestMove,
+            isBookMove = review.isBookMove,
+            isOutOfBook = review.isOutOfBook,
+            label = review.label,
+            boardBounds = boardBounds
+        )
     }
 
     fun dismissHighlight() {
@@ -384,6 +462,8 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        selectorOverlay?.dismiss()
+        selectorOverlay = null
         boardTracker?.stop()
         boardTracker = null
         if (instance == this) {
