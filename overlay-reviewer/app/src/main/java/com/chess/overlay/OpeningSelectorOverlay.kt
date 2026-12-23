@@ -143,9 +143,9 @@ class OpeningSelectorOverlay(
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
         }
-        val tabWhite = makeTab("White", dp)
-        val tabBlack = makeTab("Black", dp)
-        val tabAll = makeTab("All", dp)
+        val tabWhite = makeTab("White", ::dp)
+        val tabBlack = makeTab("Black", ::dp)
+        val tabAll = makeTab("All", ::dp)
         tabRow.addView(tabWhite)
         tabRow.addView(makeSpacer(dp(6)))
         tabRow.addView(tabBlack)
@@ -188,9 +188,9 @@ class OpeningSelectorOverlay(
         card.addView(scroll)
 
         fun updateTabs() {
-            styleTab(tabWhite, currentFilter == ColorFilter.WHITE, dp)
-            styleTab(tabBlack, currentFilter == ColorFilter.BLACK, dp)
-            styleTab(tabAll, currentFilter == ColorFilter.ALL, dp)
+            styleTab(tabWhite, currentFilter == ColorFilter.WHITE, ::dp)
+            styleTab(tabBlack, currentFilter == ColorFilter.BLACK, ::dp)
+            styleTab(tabAll, currentFilter == ColorFilter.ALL, ::dp)
         }
 
         fun rebuildList() {
