@@ -70,8 +70,17 @@ class ScreenBoardTracker(
     @Volatile
     var selectedVariationId: String? = PreferencesManager.getSelectedVariationId(context)
 
+    @Volatile
+    private var hasShownOutOfBook = false
+
+    private fun activeOpeningIdForCurrentColor(): String? {
+        val opId = selectedOpeningId?.takeIf { it.isNotBlank() } ?: return null
+        val opening = OpeningBook.findOpening(context, opId) ?: return null
+        return if (opening.isForWhite == userIsWhite) opId else null
+    }
+
     private val effectiveTimingMode: PreferencesManager.TimingMode
-        get() = if (!selectedOpeningId.isNullOrBlank()) {
+        get() = if (activeOpeningIdForCurrentColor() != null) {
             PreferencesManager.TimingMode.BEFORE_TURN
         } else {
             timingMode
@@ -169,6 +178,7 @@ class ScreenBoardTracker(
     fun onOpeningSelectionChanged(openingId: String?, variationId: String?) {
         selectedOpeningId = openingId
         selectedVariationId = variationId
+        hasShownOutOfBook = false
         evaluationGeneration.incrementAndGet()
         if (effectiveTimingMode == PreferencesManager.TimingMode.BEFORE_TURN) {
             trackerScope.launch {
@@ -478,6 +488,7 @@ class ScreenBoardTracker(
     private fun resetGameState(squares: Map<String, Char>, sideToMoveIsWhite: Boolean, knownTurn: Boolean) {
         evaluationGeneration.incrementAndGet()
         pendingBoardSignature = null
+        hasShownOutOfBook = false
         turnKnown = knownTurn
         val snap = BoardSnapshot(
             board = HashMap(squares),
@@ -576,10 +587,10 @@ class ScreenBoardTracker(
         if (!overlay.isAssistanceActive) return
 
         val gen = evaluationGeneration.incrementAndGet()
-        val opId = selectedOpeningId
+        val opId = activeOpeningIdForCurrentColor()
         val varId = selectedVariationId
 
-        if (!opId.isNullOrBlank()) {
+        if (opId != null) {
             val bookMatch = OpeningBook.findBookMove(context, snapshot, opId, varId)
             if (bookMatch != null) {
                 Log.i(TAG, "Book move matched: ${bookMatch.opening.name} / ${bookMatch.variation.name} -> ${bookMatch.uci} (${bookMatch.san})")
@@ -610,7 +621,7 @@ class ScreenBoardTracker(
             enPassantTarget = snapshot.enPassantTarget,
             fullmoveNumber = snapshot.fullmoveNumber
         )
-        val outOfBook = !opId.isNullOrBlank()
+        val shouldShowOutOfBook = opId != null && snapshot.fullmoveNumber <= 12 && !hasShownOutOfBook
 
         trackerScope.launch {
             overlay.setThinking(true)
@@ -623,6 +634,10 @@ class ScreenBoardTracker(
             overlay.setThinking(false)
 
             if (result != null) {
+                val outOfBook = shouldShowOutOfBook && !hasShownOutOfBook
+                if (outOfBook) {
+                    hasShownOutOfBook = true
+                }
                 Log.i(TAG, "Live position evaluated ($activeColor): bestMove=${result.bestMoveUci} (from ${result.from} to ${result.to}), outOfBook=$outOfBook")
                 val rev = MoveReview(
                     fromSquare = result.from,

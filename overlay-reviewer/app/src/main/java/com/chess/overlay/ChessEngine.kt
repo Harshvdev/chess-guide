@@ -3,6 +3,9 @@ package com.chess.overlay
 import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -125,6 +128,10 @@ class ChessEngine(private val context: Context) {
 
     suspend fun findBestMove(fen: String, movetimeMs: Int = 350): EngineResult? =
         withContext(Dispatchers.IO) {
+            if (fen.contains('\n') || fen.contains('\r')) {
+                Log.w(tag, "Rejected FEN containing newline")
+                return@withContext null
+            }
             ioMutex.withLock {
                 if (!isEngineReady && !startEngineLocked()) {
                     return@withLock null
@@ -141,30 +148,47 @@ class ChessEngine(private val context: Context) {
                     var bestMove: String? = null
                     var scoreCp: Int? = null
                     var mateIn: Int? = null
+                    val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+                    val watchdog = GlobalScope.launch(Dispatchers.Default) {
+                        delay(movetimeMs + 10_000L)
+                        timedOut.set(true)
+                        Log.w(tag, "Stockfish search timed out; destroying process to unblock readLine")
+                        destroyProcess()
+                    }
 
-                    var line: String?
-                    while (r.readLine().also { line = it } != null) {
-                        val currentLine = line ?: break
+                    try {
+                        var line: String?
+                        while (r.readLine().also { line = it } != null) {
+                            if (timedOut.get()) return@withLock null
+                            val currentLine = line ?: break
 
-                        if (currentLine.startsWith("info ")) {
-                            val parts = currentLine.split(" ")
-                            val cpIdx = parts.indexOf("cp")
-                            if (cpIdx != -1 && cpIdx + 1 < parts.size) {
-                                scoreCp = parts[cpIdx + 1].toIntOrNull()
+                            if (currentLine.startsWith("info ")) {
+                                val parts = currentLine.split(" ")
+                                val isBound = parts.contains("lowerbound") || parts.contains("upperbound")
+                                if (!isBound) {
+                                    val cpIdx = parts.indexOf("cp")
+                                    if (cpIdx != -1 && cpIdx + 1 < parts.size) {
+                                        scoreCp = parts[cpIdx + 1].toIntOrNull()
+                                        mateIn = null
+                                    }
+                                    val mateIdx = parts.indexOf("mate")
+                                    if (mateIdx != -1 && mateIdx + 1 < parts.size) {
+                                        mateIn = parts[mateIdx + 1].toIntOrNull()
+                                        scoreCp = null
+                                    }
+                                }
                             }
-                            val mateIdx = parts.indexOf("mate")
-                            if (mateIdx != -1 && mateIdx + 1 < parts.size) {
-                                mateIn = parts[mateIdx + 1].toIntOrNull()
+
+                            if (currentLine.startsWith("bestmove ")) {
+                                val tokens = currentLine.split(" ")
+                                if (tokens.size >= 2) {
+                                    bestMove = tokens[1]
+                                }
+                                break
                             }
                         }
-
-                        if (currentLine.startsWith("bestmove ")) {
-                            val tokens = currentLine.split(" ")
-                            if (tokens.size >= 2) {
-                                bestMove = tokens[1]
-                            }
-                            break
-                        }
+                    } finally {
+                        watchdog.cancel()
                     }
 
                     if (bestMove != null && bestMove.length >= 4 && bestMove != "(none)") {

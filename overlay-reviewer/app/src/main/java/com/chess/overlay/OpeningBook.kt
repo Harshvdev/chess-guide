@@ -68,6 +68,10 @@ object OpeningBook {
     @Volatile
     private var loadedOpenings: List<OpeningDefinition>? = null
 
+    @Volatile
+    var lastLoadError: String? = null
+        private set
+
     fun ensureLoaded(context: Context): List<OpeningDefinition> {
         loadedOpenings?.let { return it }
         synchronized(this) {
@@ -126,9 +130,11 @@ object OpeningBook {
                     )
                 )
             }
+            lastLoadError = null
             Log.i(TAG, "Loaded ${result.size} openings from assets/$ASSET_FILE")
             result
         } catch (e: Exception) {
+            lastLoadError = e.message ?: "Failed to load $ASSET_FILE"
             Log.e(TAG, "Failed to load $ASSET_FILE", e)
             emptyList()
         }

@@ -64,6 +64,7 @@ class BoardVisionEngine {
     private val classicTemplates = mutableMapOf<Char, MutableList<PieceTemplate>>()
     private var calibratedLumaThreshold: Float? = null
     private var hasLiveStartCalibration = false
+    private var pixelBuffer: IntArray = IntArray(0)
 
     val isCalibrated: Boolean
         get() = hasLiveStartCalibration
@@ -155,7 +156,11 @@ class BoardVisionEngine {
         val h = bitmap.height
         if (w < 240 || h < 240) return null
 
-        val pixels = IntArray(w * h)
+        val needed = w * h
+        if (pixelBuffer.size < needed) {
+            pixelBuffer = IntArray(needed)
+        }
+        val pixels = pixelBuffer
         bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
 
         val rect = findBoardBounds(pixels, w, h) ?: return null
