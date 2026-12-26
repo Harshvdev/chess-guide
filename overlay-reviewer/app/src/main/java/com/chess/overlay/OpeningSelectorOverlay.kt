@@ -29,6 +29,7 @@ class OpeningSelectorOverlay(
     private var searchQuery: String = ""
     private val expandedOpeningIds = mutableSetOf<String>()
 
+    @Volatile
     var isShowing: Boolean = false
         private set
 

@@ -217,6 +217,7 @@ class ScreenBoardTracker(
     }
 
     private suspend fun captureAndProcess() {
+        if (OverlayService.instance?.isOpeningSelectorShowing == true) return
         if (!scanMutex.tryLock()) return
         try {
             val reader = imageReader ?: return

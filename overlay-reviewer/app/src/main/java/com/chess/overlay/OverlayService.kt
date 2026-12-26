@@ -414,17 +414,21 @@ class OverlayService : Service() {
         }
     }
 
+    val isOpeningSelectorShowing: Boolean
+        get() = selectorOverlay?.isShowing == true
+
     fun setBoardVisible(visible: Boolean) {
         if (isBoardVisible == visible) return
+        if (!visible && isOpeningSelectorShowing) return
         isBoardVisible = visible
         mainHandler.post {
             if (visible) {
                 bubbleView?.visibility = View.VISIBLE
             } else {
+                if (selectorOverlay?.isShowing == true) return@post
                 pendingShowOnReady = false
                 bubbleView?.visibility = View.GONE
                 highlightView?.dismissImmediate()
-                selectorOverlay?.dismiss()
             }
         }
     }
