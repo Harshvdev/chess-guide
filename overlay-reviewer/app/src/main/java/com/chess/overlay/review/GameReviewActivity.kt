@@ -7,6 +7,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
@@ -21,6 +22,7 @@ import java.util.Locale
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.chess.overlay.ChessEngine
 import com.chess.overlay.PreferencesManager
@@ -40,6 +42,12 @@ class GameReviewActivity : AppCompatActivity() {
         const val EXTRA_PGN_TOKEN = "extra_pgn_token"
         const val EXTRA_GAME_ID = "extra_game_id"
         const val EXTRA_USERNAME = "extra_username"
+
+        private const val KEY_SAVED_GAME_ID = "saved_game_id"
+        private const val KEY_SAVED_PLY = "saved_ply"
+        private const val KEY_SAVED_FLIPPED = "saved_flipped"
+        private const val KEY_SAVED_SHOWING_SUMMARY = "saved_showing_summary"
+        private const val KEY_SAVED_SHOW_BEST = "saved_show_best"
 
         fun launchLatest(context: Context, username: String? = null) {
             val intent = Intent(context, GameReviewActivity::class.java).apply {
@@ -67,11 +75,13 @@ class GameReviewActivity : AppCompatActivity() {
     }
 
     private lateinit var binding: ActivityGameReviewBinding
+    private lateinit var viewModel: GameReviewViewModel
     private var report: GameReviewReport? = null
     private var boardSnapshots: List<Map<String, Char>> = emptyList()
     private var currentPly: Int = 0
     private var flipped: Boolean = false
     private var showBestArrowOverride: Boolean = true
+    private var showingSummary: Boolean = true
     private var mode: ReviewMode = ReviewMode.NORMAL
     private var isInitialEvalRender: Boolean = true
 
@@ -96,6 +106,8 @@ class GameReviewActivity : AppCompatActivity() {
         binding = ActivityGameReviewBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        viewModel = ViewModelProvider(this)[GameReviewViewModel::class.java]
+
         inactiveChipBg = GradientDrawable().apply {
             setColor(ContextCompat.getColor(this@GameReviewActivity, R.color.surface))
             cornerRadius = dp(8).toFloat()
@@ -110,7 +122,88 @@ class GameReviewActivity : AppCompatActivity() {
         }
 
         setupControls()
+
+        val vmReport = viewModel.report
+        if (vmReport != null && viewModel.boardSnapshots.isNotEmpty()) {
+            // Instant restore across configuration changes (no Stockfish re-run)
+            currentPly = viewModel.currentPly
+            flipped = viewModel.flipped
+            showBestArrowOverride = viewModel.showBestArrowOverride
+            showingSummary = viewModel.showingSummary
+            onReportReady(
+                vmReport,
+                viewModel.boardSnapshots,
+                fromCache = viewModel.fromCache,
+                restoreState = true
+            )
+            return
+        }
+
+        val savedGameId = savedInstanceState?.getString(KEY_SAVED_GAME_ID)
+        if (!savedGameId.isNullOrBlank()) {
+            currentPly = savedInstanceState.getInt(KEY_SAVED_PLY, 0)
+            flipped = savedInstanceState.getBoolean(KEY_SAVED_FLIPPED, false)
+            showingSummary = savedInstanceState.getBoolean(KEY_SAVED_SHOWING_SUMMARY, true)
+            showBestArrowOverride = savedInstanceState.getBoolean(KEY_SAVED_SHOW_BEST, true)
+            restoreFromCacheAfterProcessDeath(savedGameId)
+            return
+        }
+
         startLoadingAndReview()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        report?.let {
+            outState.putString(KEY_SAVED_GAME_ID, it.gameId)
+            outState.putInt(KEY_SAVED_PLY, currentPly)
+            outState.putBoolean(KEY_SAVED_FLIPPED, flipped)
+            outState.putBoolean(KEY_SAVED_SHOWING_SUMMARY, showingSummary)
+            outState.putBoolean(KEY_SAVED_SHOW_BEST, showBestArrowOverride)
+        }
+    }
+
+    private fun restoreFromCacheAfterProcessDeath(gameId: String) {
+        binding.loadingOverlay.visibility = View.VISIBLE
+        binding.summaryPage.visibility = View.GONE
+        binding.reviewPage.visibility = View.GONE
+        binding.tvLoadingStatus.text = "Restoring saved review..."
+        analysisJob = lifecycleScope.launch {
+            val cached = withContext(Dispatchers.IO) {
+                ReviewCache.load(this@GameReviewActivity, gameId)
+            }
+            if (cached == null) {
+                currentPly = 0
+                showingSummary = true
+                showBestArrowOverride = true
+                val hadTokenOnly = !intent.getStringExtra(EXTRA_PGN_TOKEN).isNullOrBlank() &&
+                    !intent.getBooleanExtra(EXTRA_FETCH_LATEST, false)
+                if (hadTokenOnly) {
+                    Toast.makeText(this@GameReviewActivity, "Saved review expired — please reopen the game", Toast.LENGTH_LONG).show()
+                    finish()
+                    return@launch
+                }
+                startLoadingAndReview()
+                return@launch
+            }
+            val resolvedOpening = withContext(Dispatchers.IO) {
+                cached.openingName.ifBlank { EcoLookup.lookup(this@GameReviewActivity, cached.eco) }
+            }
+            val snaps = withContext(Dispatchers.Default) {
+                val list = ArrayList<Map<String, Char>>(cached.moves.size + 1)
+                list.add(safeStateFromFen(cached.startingFen)?.board ?: emptyMap())
+                for (m in cached.moves) {
+                    list.add(safeStateFromFen(m.fenAfter)?.board ?: emptyMap())
+                }
+                list
+            }
+            onReportReady(
+                cached.copy(openingName = resolvedOpening),
+                snaps,
+                fromCache = true,
+                restoreState = true
+            )
+        }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
@@ -186,6 +279,7 @@ class GameReviewActivity : AppCompatActivity() {
         binding.btnBestMove.setOnClickListener {
             if (mode == ReviewMode.ANALYSIS) {
                 showBestArrowOverride = !showBestArrowOverride
+                viewModel.showBestArrowOverride = showBestArrowOverride
                 updateActionButtonStates()
                 if (showBestArrowOverride) {
                     runLiveAnalysis(activeFen)
@@ -206,6 +300,7 @@ class GameReviewActivity : AppCompatActivity() {
                 exitSpecialModes()
             }
             showBestArrowOverride = !showBestArrowOverride
+            viewModel.showBestArrowOverride = showBestArrowOverride
             updateActionButtonStates()
             renderCurrentState(animateMove = false)
         }
@@ -337,14 +432,34 @@ class GameReviewActivity : AppCompatActivity() {
         }
     }
 
-    private fun onReportReady(loaded: GameReviewReport, snaps: List<Map<String, Char>>, fromCache: Boolean) {
+    private fun formatOpeningDisplay(loaded: GameReviewReport): String {
+        val name = loaded.openingName.ifBlank { EcoLookup.lookup(this, loaded.eco) }
+        val eco = loaded.eco.trim()
+        return when {
+            name.isNotBlank() && eco.isNotBlank() && !name.equals(eco, ignoreCase = true) -> "$eco · $name"
+            name.isNotBlank() -> name
+            eco.isNotBlank() -> eco
+            else -> ""
+        }
+    }
+
+    private fun onReportReady(
+        loaded: GameReviewReport,
+        snaps: List<Map<String, Char>>,
+        fromCache: Boolean,
+        restoreState: Boolean = false
+    ) {
         report = loaded
         boardSnapshots = snaps
+        viewModel.report = loaded
+        viewModel.boardSnapshots = snaps
+        viewModel.fromCache = fromCache
+        viewModel.flipped = flipped
 
         val metaParts = mutableListOf<String>()
         metaParts.add(if (fromCache) "Saved review" else "${loaded.speedLabel} review")
-        val opening = loaded.openingName.ifBlank { loaded.eco }
-        if (opening.isNotBlank()) metaParts.add(opening)
+        val openingDisplay = formatOpeningDisplay(loaded)
+        if (openingDisplay.isNotBlank()) metaParts.add(openingDisplay)
         if (loaded.timeControl.isNotBlank()) metaParts.add(loaded.timeControl)
         if (loaded.date.isNotBlank()) metaParts.add(loaded.date)
         if (loaded.result.isNotBlank()) metaParts.add(loaded.result)
@@ -352,7 +467,9 @@ class GameReviewActivity : AppCompatActivity() {
 
         binding.tvSummaryMeta.text = metaText
         binding.tvReviewMeta.text = buildString {
-            append(if (opening.isNotBlank()) opening else "Game Review")
+            val shortOpening = loaded.openingName.ifBlank { EcoLookup.lookup(this@GameReviewActivity, loaded.eco) }
+                .ifBlank { loaded.eco }
+            append(if (shortOpening.isNotBlank()) shortOpening else "Game Review")
             if (loaded.result.isNotBlank()) append(" · ${loaded.result}")
         }
 
@@ -364,22 +481,30 @@ class GameReviewActivity : AppCompatActivity() {
         binding.tvWhiteGameRating.text = "Est. ${loaded.whiteEstimatedElo}"
         binding.tvBlackGameRating.text = "Est. ${loaded.blackEstimatedElo}"
 
-        binding.summaryEvalGraph.setMoves(loaded.moves, 0)
+        binding.summaryEvalGraph.setMoves(loaded.moves, currentPly)
         populateCountsTable(loaded)
         populatePhasesCard(loaded)
         populateMovesStrip(loaded)
 
         binding.loadingOverlay.visibility = View.GONE
-        showSummaryPage()
+        if (restoreState && !showingSummary) {
+            showReviewPage(currentPly)
+        } else {
+            showSummaryPage()
+        }
     }
 
     private fun showSummaryPage() {
+        showingSummary = true
+        viewModel.showingSummary = true
         binding.summaryEvalGraph.setCurrentPly(currentPly)
         binding.summaryPage.visibility = View.VISIBLE
         binding.reviewPage.visibility = View.GONE
     }
 
     private fun showReviewPage(ply: Int) {
+        showingSummary = false
+        viewModel.showingSummary = false
         binding.summaryPage.visibility = View.GONE
         binding.reviewPage.visibility = View.VISIBLE
         isInitialEvalRender = true
@@ -515,6 +640,21 @@ class GameReviewActivity : AppCompatActivity() {
         }
     }
 
+    private fun makeInlineClsBadge(cls: MoveClassification): LayerDrawable? {
+        val icon = ContextCompat.getDrawable(this, cls.iconRes)?.mutate() ?: return null
+        val circle = GradientDrawable().apply {
+            shape = GradientDrawable.OVAL
+            setColor(cls.badgeColor)
+            setStroke(dp(1), 0x88FFFFFF.toInt())
+        }
+        val size = dp(16)
+        val inset = dp(3)
+        return LayerDrawable(arrayOf(circle, icon)).apply {
+            setLayerInset(1, inset, inset, inset, inset)
+            setBounds(0, 0, size, size)
+        }
+    }
+
     private fun populateMovesStrip(report: GameReviewReport) {
         val container = binding.movesStripContainer
         container.removeAllViews()
@@ -523,21 +663,32 @@ class GameReviewActivity : AppCompatActivity() {
 
         for (move in report.moves) {
             val prefix = if (move.isWhite) "${move.moveNumber}. " else ""
-            val sym = when (move.classification) {
+            val showInlineBadge = when (move.classification) {
                 MoveClassification.BRILLIANT,
                 MoveClassification.GREAT,
+                MoveClassification.BOOK,
                 MoveClassification.INACCURACY,
                 MoveClassification.MISTAKE,
                 MoveClassification.MISS,
-                MoveClassification.BLUNDER -> " ${move.classification.symbol}"
-                else -> ""
+                MoveClassification.BLUNDER -> true
+                else -> false
             }
+            val sideLabel = if (move.isWhite) "White" else "Black"
+            val evalLabel = EvalFormatter.formatSigned(move.evalAfterCp, move.mateAfter)
             val chip = TextView(this).apply {
-                text = "$prefix${move.san}$sym"
+                text = "$prefix${move.san}"
                 setTextColor(0xFFEAEAEA.toInt())
                 textSize = 13f
-                setPadding(dp(10), dp(7), dp(10), dp(7))
-                background = inactiveChipBg
+                gravity = Gravity.CENTER_VERTICAL
+                minHeight = dp(40)
+                setPadding(dp(10), dp(6), dp(10), dp(6))
+                background = inactiveChipBg?.constantState?.newDrawable()?.mutate() ?: inactiveChipBg
+                contentDescription = "$sideLabel move ${move.moveNumber}: ${move.san}, ${move.classification.displayName}, eval $evalLabel"
+                if (showInlineBadge) {
+                    val badge = makeInlineClsBadge(move.classification)
+                    setCompoundDrawablesRelative(badge, null, null, null)
+                    compoundDrawablePadding = dp(5)
+                }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -556,9 +707,10 @@ class GameReviewActivity : AppCompatActivity() {
         val prev = lastHighlightedPly
         if (prev != null && prev != ply) {
             moveChipViews[prev]?.apply {
-                background = inactiveChipBg
+                background = inactiveChipBg?.constantState?.newDrawable()?.mutate() ?: inactiveChipBg
                 setTextColor(0xFFEAEAEA.toInt())
                 typeface = Typeface.DEFAULT
+                isSelected = false
             }
         }
         val activeView = moveChipViews[ply]
@@ -570,7 +722,9 @@ class GameReviewActivity : AppCompatActivity() {
             }
             activeView.setTextColor(cls?.textColor ?: Color.WHITE)
             activeView.typeface = Typeface.DEFAULT_BOLD
+            activeView.isSelected = true
             activeView.post {
+                if (isFinishing || isDestroyed) return@post
                 val targetX = activeView.left - (binding.movesScrollView.width / 2) + (activeView.width / 2)
                 binding.movesScrollView.smoothScrollTo(targetX.coerceAtLeast(0), 0)
             }
@@ -581,6 +735,7 @@ class GameReviewActivity : AppCompatActivity() {
     private fun jumpToPly(ply: Int, animate: Boolean) {
         val r = report ?: return
         currentPly = ply.coerceIn(0, r.moves.size)
+        viewModel.currentPly = currentPly
         updateMoveStripHighlight(currentPly)
         updateActionButtonStates()
         renderCurrentState(animateMove = animate)

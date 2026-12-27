@@ -186,7 +186,7 @@ class GameReviewer(private val context: Context) {
                 date = game.date,
                 timeControl = game.timeControl,
                 eco = game.eco,
-                openingName = game.eco,
+                openingName = game.openingName.ifBlank { EcoLookup.lookup(context, game.eco) },
                 startingFen = game.startingFen,
                 whiteAccuracy = whiteAcc,
                 blackAccuracy = blackAcc,

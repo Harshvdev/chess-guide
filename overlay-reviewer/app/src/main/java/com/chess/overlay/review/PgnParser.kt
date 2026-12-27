@@ -33,6 +33,7 @@ data class ParsedGame(
     val date: String,
     val timeControl: String,
     val eco: String,
+    val openingName: String = "",
     val pgn: String,
     val startingFen: String,
     val startingBoard: Map<String, Char>,
@@ -132,6 +133,8 @@ object PgnParser {
         val date = headers["Date"].orEmpty()
         val timeControl = headers["TimeControl"].orEmpty()
         val eco = headers["ECO"].orEmpty()
+        val openingName = EcoLookup.sanitizeName(headers["Opening"])
+            .ifBlank { EcoLookup.parseEcoUrlToName(headers["ECOUrl"]) }
         val gameId = idHint?.takeIf { it.isNotBlank() }
             ?: headers["Link"]?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
             ?: ReviewCache.sha256(pgn)
@@ -146,6 +149,7 @@ object PgnParser {
             date = date,
             timeControl = timeControl,
             eco = eco,
+            openingName = openingName,
             pgn = pgn,
             startingFen = startFen,
             startingBoard = startingBoard,
