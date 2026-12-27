@@ -33,6 +33,17 @@ android {
     }
 
     signingConfigs {
+        debug {
+            def envDebugKeystore = System.getenv('DEBUG_KEYSTORE_FILE')
+            def defaultDebugKeystore = new File(System.getProperty('user.home'), '.android/debug.keystore')
+            def chosenDebugKeystore = envDebugKeystore ? file(envDebugKeystore) : defaultDebugKeystore
+            if (chosenDebugKeystore.exists()) {
+                storeFile chosenDebugKeystore
+                storePassword(System.getenv('DEBUG_KEYSTORE_PASSWORD') ?: 'android')
+                keyAlias(System.getenv('DEBUG_KEY_ALIAS') ?: 'androiddebugkey')
+                keyPassword(System.getenv('DEBUG_KEY_PASSWORD') ?: 'android')
+            }
+        }
         if (hasReleaseSigning) {
             release {
                 storeFile file(releaseStoreFilePath)

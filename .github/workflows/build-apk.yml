@@ -37,8 +37,16 @@ jobs:
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
             mkdir -p "$HOME/.android"
-            echo "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
-            echo "Restored persistent debug keystore to $HOME/.android/debug.keystore"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$HOME/.android/debug.keystore"
+            EXPECTED_SHA256=$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | awk -F': ' '/SHA256:/{print $2; exit}' | tr -d ':' | tr '[:upper:]' '[:lower:]')
+            if [ -z "$EXPECTED_SHA256" ]; then
+              echo "::error::Failed to read androiddebugkey SHA-256 from restored debug.keystore!"
+              exit 1
+            fi
+            echo "EXPECTED_CERT_SHA256=$EXPECTED_SHA256" >> "$GITHUB_ENV"
+            echo "DEBUG_KEYSTORE_FILE=$HOME/.android/debug.keystore" >> "$GITHUB_ENV"
+            echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
+            echo "Restored persistent debug keystore (SHA-256: $EXPECTED_SHA256)"
           else
             echo "::warning::DEBUG_KEYSTORE_BASE64 secret not set; APK will use a fresh ephemeral debug key."
           fi
@@ -48,6 +56,18 @@ jobs:
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: 1.0.${{ github.run_number }}
         run: ./gradlew assembleDebug --no-daemon
+
+      - name: Verify APK signing certificate
+        if: env.EXPECTED_CERT_SHA256 != ''
+        run: |
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort | tail -n 1)
+          ACTUAL_SHA256=$("$APKSIGNER" verify --print-certs app/build/outputs/apk/debug/app-debug.apk | awk '/SHA-256 digest:/{print $NF; exit}' | tr '[:upper:]' '[:lower:]')
+          echo "Expected SHA-256: $EXPECTED_CERT_SHA256"
+          echo "Actual   SHA-256: $ACTUAL_SHA256"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+            echo "::error::APK signing cert mismatch! Refusing to publish APK signed with wrong key."
+            exit 1
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
