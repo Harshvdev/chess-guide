@@ -22,6 +22,18 @@ data class EngineResult(
     val mateIn: Int? = null
 )
 
+data class EnginePvLine(
+    val multipv: Int,
+    val moveUci: String,
+    val scoreCp: Int? = null,
+    val mateIn: Int? = null
+)
+
+data class MultiPvResult(
+    val bestMoveUci: String?,
+    val lines: List<EnginePvLine>
+)
+
 class ChessEngine(private val context: Context) {
 
     private val tag = "ChessEngine"
@@ -100,10 +112,7 @@ class ChessEngine(private val context: Context) {
         val nativeDir = File(context.applicationInfo.nativeLibraryDir)
         val stockfishLib = File(nativeDir, "libstockfish.so")
         Log.i(tag, "Checking native library path: ${stockfishLib.absolutePath}, exists=${stockfishLib.exists()}, canExecute=${stockfishLib.canExecute()}")
-        if (stockfishLib.exists()) {
-            return stockfishLib
-        }
-        return File(context.filesDir, "stockfish")
+        return stockfishLib
     }
 
     suspend fun newGame() = withContext(Dispatchers.IO) {
@@ -206,6 +215,115 @@ class ChessEngine(private val context: Context) {
             }
         }
 
+    private val fenRegex = Regex("""^[pnbrqkPNBRQK1-8/]+ [wb] [KQkq-]+ (-|[a-h][36]) \d+ \d+$""")
+
+    @Volatile
+    private var currentMultiPv = 1
+
+    suspend fun analyzePositionMultiPv(
+        fen: String,
+        movetimeMs: Int = 250,
+        multiPv: Int = 2
+    ): MultiPvResult? = withContext(Dispatchers.IO) {
+        val cleanFen = fen.trim()
+        if (!fenRegex.matches(cleanFen)) {
+            Log.w(tag, "Rejected invalid FEN format")
+            return@withContext null
+        }
+        val clampedMoveTime = movetimeMs.coerceIn(50, 30_000)
+        val clampedPv = multiPv.coerceIn(1, 3)
+        ioMutex.withLock {
+            if (!isEngineReady && !startEngineLocked()) {
+                return@withLock null
+            }
+
+            val activeProc = process ?: return@withLock null
+            try {
+                val w = writer ?: return@withLock null
+                val r = reader ?: return@withLock null
+
+                if (currentMultiPv != clampedPv) {
+                    w.write("setoption name MultiPV value $clampedPv\n")
+                    w.write("isready\n")
+                    w.flush()
+                    var readyLine: String?
+                    while (r.readLine().also { readyLine = it } != null) {
+                        if (readyLine?.trim() == "readyok") break
+                    }
+                    currentMultiPv = clampedPv
+                }
+
+                w.write("position fen $cleanFen\n")
+                w.write("go movetime $clampedMoveTime\n")
+                w.flush()
+
+                var bestMove: String? = null
+                val pvMap = LinkedHashMap<Int, EnginePvLine>()
+                val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+                val watchdog = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+                    delay(clampedMoveTime + 10_000L)
+                    timedOut.set(true)
+                    Log.w(tag, "Stockfish MultiPV search timed out; destroying process")
+                    destroyProcess(activeProc)
+                }
+
+                try {
+                    var line: String?
+                    while (r.readLine().also { line = it } != null) {
+                        if (timedOut.get()) return@withLock null
+                        val currentLine = line ?: break
+
+                        if (currentLine.startsWith("info ") && currentLine.contains(" pv ")) {
+                            val parts = currentLine.split(" ")
+                            val isBound = parts.contains("lowerbound") || parts.contains("upperbound")
+                            if (!isBound) {
+                                val mpvIdx = parts.indexOf("multipv")
+                                val mpv = if (mpvIdx != -1 && mpvIdx + 1 < parts.size) {
+                                    parts[mpvIdx + 1].toIntOrNull() ?: 1
+                                } else {
+                                    1
+                                }
+                                var scoreCp: Int? = null
+                                var mateIn: Int? = null
+                                val cpIdx = parts.indexOf("cp")
+                                if (cpIdx != -1 && cpIdx + 1 < parts.size) {
+                                    scoreCp = parts[cpIdx + 1].toIntOrNull()
+                                }
+                                val mateIdx = parts.indexOf("mate")
+                                if (mateIdx != -1 && mateIdx + 1 < parts.size) {
+                                    mateIn = parts[mateIdx + 1].toIntOrNull()
+                                }
+                                val pvIdx = parts.indexOf("pv")
+                                val firstMove = if (pvIdx != -1 && pvIdx + 1 < parts.size) parts[pvIdx + 1] else ""
+                                if (firstMove.length >= 4 && (scoreCp != null || mateIn != null)) {
+                                    pvMap[mpv] = EnginePvLine(mpv, firstMove, scoreCp, mateIn)
+                                }
+                            }
+                        }
+
+                        if (currentLine.startsWith("bestmove ")) {
+                            val tokens = currentLine.split(" ")
+                            if (tokens.size >= 2 && tokens[1] != "(none)") {
+                                bestMove = tokens[1]
+                            }
+                            break
+                        }
+                    }
+                } finally {
+                    watchdog.cancel()
+                }
+
+                val lines = pvMap.entries.sortedBy { it.key }.map { it.value }
+                return@withLock MultiPvResult(bestMove, lines)
+            } catch (e: Exception) {
+                Log.e(tag, "Error during Stockfish MultiPV search", e)
+                destroyProcess(activeProc)
+            }
+
+            return@withLock null
+        }
+    }
+
     /**
      * Non-blocking shutdown safe to invoke from lifecycle callbacks (e.g. onDestroy).
      */
@@ -213,8 +331,13 @@ class ChessEngine(private val context: Context) {
         destroyProcess()
     }
 
-    private fun destroyProcess() {
+    @Synchronized
+    private fun destroyProcess(expectedProc: Process? = null) {
+        if (expectedProc != null && process !== expectedProc) {
+            return
+        }
         isEngineReady = false
+        currentMultiPv = 1
         val proc = process
         val out = writer
         val inp = reader
@@ -230,6 +353,9 @@ class ChessEngine(private val context: Context) {
         } catch (_: Exception) {}
         try {
             proc?.destroy()
+            if (proc != null && proc.isAlive) {
+                proc.destroyForcibly()
+            }
         } catch (_: Exception) {}
     }
 }

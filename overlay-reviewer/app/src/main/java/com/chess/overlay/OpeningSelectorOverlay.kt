@@ -40,6 +40,7 @@ class OpeningSelectorOverlay(
         isAssistanceActive: Boolean,
         onSelectOpening: (openingId: String?, variationId: String?) -> Unit,
         onToggleAssistance: () -> Unit,
+        onReviewLastGame: (() -> Unit)? = null,
         onDismiss: () -> Unit = {}
     ) {
         dismiss()
@@ -365,6 +366,31 @@ class OpeningSelectorOverlay(
 
         updateTabs()
         rebuildList()
+
+        if (onReviewLastGame != null) {
+            val reviewBtn = TextView(context).apply {
+                text = "★ Review Last Game"
+                gravity = Gravity.CENTER
+                setTextColor(Color.WHITE)
+                textSize = 13f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+                background = GradientDrawable().apply {
+                    setColor(0xFF1F4B47.toInt())
+                    cornerRadius = dp(10).toFloat()
+                    setStroke(dp(1), 0xFF1BADA6.toInt())
+                }
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+                setOnClickListener {
+                    dismiss()
+                    onReviewLastGame()
+                }
+            }
+            card.addView(reviewBtn)
+        }
 
         // Bottom actions row: Free play + Disable/Resume
         val actions = LinearLayout(context).apply {

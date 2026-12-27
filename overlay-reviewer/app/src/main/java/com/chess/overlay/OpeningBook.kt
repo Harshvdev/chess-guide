@@ -206,4 +206,22 @@ object OpeningBook {
 
         return null
     }
+
+    /**
+     * Checks whether the given UCI move matches any opening line loaded from openings.json.
+     */
+    fun isBookMove(context: Context, fenBefore: String, uci: String): Boolean {
+        val parts = fenBefore.split(' ')
+        val fenKey = if (parts.size >= 2) "${parts[0]} ${parts[1]}" else fenBefore
+        val openings = ensureLoaded(context)
+        for (op in openings) {
+            for (variation in op.variations) {
+                val step = variation.fenToStep[fenKey]
+                if (step != null && step.uci.equals(uci, ignoreCase = true)) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
 }

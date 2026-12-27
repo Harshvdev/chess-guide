@@ -305,6 +305,13 @@ class OverlayService : Service() {
     private fun showOpeningSelector() {
         val tracker = boardTracker
         val detectedWhite = tracker?.currentUserIsWhite ?: true
+        val reviewCallback: (() -> Unit)? = if (PreferencesManager.isReviewEnabled(this)) {
+            {
+                com.chess.overlay.review.GameReviewActivity.launchLatest(this)
+            }
+        } else {
+            null
+        }
         selectorOverlay?.show(
             detectedUserIsWhite = detectedWhite,
             selectedOpeningId = selectedOpeningId,
@@ -315,7 +322,8 @@ class OverlayService : Service() {
             },
             onToggleAssistance = {
                 toggleAssistance()
-            }
+            },
+            onReviewLastGame = reviewCallback
         )
     }
 

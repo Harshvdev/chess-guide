@@ -10,6 +10,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
+import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -18,6 +21,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.lifecycleScope
 import com.chess.overlay.databinding.ActivityMainBinding
+import com.chess.overlay.review.GameReviewActivity
+import com.chess.overlay.review.RecentGamesActivity
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
@@ -59,6 +64,7 @@ class MainActivity : AppCompatActivity() {
         setupButtons()
         setupTimingMode()
         setupOpeningPicker()
+        setupReviewOptions()
         checkEngineAsync()
     }
 
@@ -245,6 +251,60 @@ class MainActivity : AppCompatActivity() {
                 op != null -> "${op.name} (Auto)"
                 else -> "Free play (Stockfish)"
             }
+        }
+    }
+
+    private fun setupReviewOptions() {
+        val enabled = PreferencesManager.isReviewEnabled(this)
+        binding.switchReviewEnabled.isChecked = enabled
+        binding.layoutReviewOptions.visibility = if (enabled) View.VISIBLE else View.GONE
+
+        binding.switchReviewEnabled.setOnCheckedChangeListener { _, isChecked ->
+            PreferencesManager.setReviewEnabled(this, isChecked)
+            binding.layoutReviewOptions.visibility = if (isChecked) View.VISIBLE else View.GONE
+        }
+
+        binding.etChessComUsername.setText(PreferencesManager.getChessComUsername(this))
+        binding.etChessComUsername.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                PreferencesManager.setChessComUsername(this@MainActivity, s?.toString().orEmpty())
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        when (PreferencesManager.getReviewSpeed(this)) {
+            PreferencesManager.ReviewSpeed.QUICK -> binding.rbSpeedQuick.isChecked = true
+            PreferencesManager.ReviewSpeed.BALANCED -> binding.rbSpeedBalanced.isChecked = true
+            PreferencesManager.ReviewSpeed.DEEP -> binding.rbSpeedDeep.isChecked = true
+        }
+
+        binding.rgReviewSpeed.setOnCheckedChangeListener { _, checkedId ->
+            val speed = when (checkedId) {
+                R.id.rbSpeedQuick -> PreferencesManager.ReviewSpeed.QUICK
+                R.id.rbSpeedDeep -> PreferencesManager.ReviewSpeed.DEEP
+                else -> PreferencesManager.ReviewSpeed.BALANCED
+            }
+            PreferencesManager.setReviewSpeed(this, speed)
+        }
+
+        binding.btnReviewLatest.setOnClickListener {
+            val username = binding.etChessComUsername.text?.toString()?.trim().orEmpty()
+            if (username.isEmpty()) {
+                Toast.makeText(this, "Enter your Chess.com username first", Toast.LENGTH_SHORT).show()
+                binding.etChessComUsername.requestFocus()
+                return@setOnClickListener
+            }
+            PreferencesManager.setChessComUsername(this, username)
+            GameReviewActivity.launchLatest(this, username)
+        }
+
+        binding.btnRecentGames.setOnClickListener {
+            val username = binding.etChessComUsername.text?.toString()?.trim().orEmpty()
+            if (username.isNotEmpty()) {
+                PreferencesManager.setChessComUsername(this, username)
+            }
+            RecentGamesActivity.launch(this)
         }
     }
 
