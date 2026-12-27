@@ -91,6 +91,9 @@ class GameReviewer(private val context: Context) {
                 }
 
                 // Store eval always from White's perspective for eval bar & graph
+                val evalBeforeWhiteCp = if (move.isWhite) bestLine?.scoreCp else bestLine?.scoreCp?.let { -it }
+                val mateBeforeWhite = if (move.isWhite) bestLine?.mateIn else bestLine?.mateIn?.let { -it }
+
                 val evalAfterWhiteCp = if (isLastMoveCheckmate) {
                     if (move.isWhite) 3000 else -3000
                 } else if (move.isWhite) {
@@ -106,7 +109,8 @@ class GameReviewer(private val context: Context) {
                     mateAfterForMover?.let { -it }
                 }
 
-                val isBook = move.ply <= 16 && OpeningBook.isBookMove(context, move.fenBefore, move.uci)
+                // Check full opening book depth (removed hardcoded ply <= 16 cutoff)
+                val isBook = OpeningBook.isBookMove(context, move.fenBefore, move.uci)
                 val classification = MoveClassifier.classifyMove(
                     move = move,
                     isBook = isBook,
@@ -128,6 +132,10 @@ class GameReviewer(private val context: Context) {
 
                 val bestFrom = bestMoveUci?.takeIf { it.length >= 4 }?.substring(0, 2)
                 val bestTo = bestMoveUci?.takeIf { it.length >= 4 }?.substring(2, 4)
+                val bestMoveSan = bestMoveUci?.let { PgnParser.uciToSan(move.fenBefore, it) }
+                val pvUci = bestLine?.pvMoves?.take(8) ?: listOfNotNull(bestMoveUci)
+                val isCheckAfter = isLastMoveCheckmate || move.san.contains('+') ||
+                    PgnParser.findKingInCheckSquare(move.boardAfter, !move.isWhite) != null
 
                 analyzedMoves.add(
                     AnalyzedMove(
@@ -140,14 +148,19 @@ class GameReviewer(private val context: Context) {
                         to = move.to,
                         piece = move.piece,
                         bestMoveUci = bestMoveUci,
+                        bestMoveSan = bestMoveSan,
                         bestFrom = bestFrom,
                         bestTo = bestTo,
+                        pvUci = pvUci,
                         classification = classification,
+                        evalBeforeCp = evalBeforeWhiteCp,
+                        mateBefore = mateBeforeWhite,
                         evalAfterCp = evalAfterWhiteCp,
                         mateAfter = mateAfterWhite,
                         expectedPointsBefore = epBefore,
                         expectedPointsAfter = epAfter,
                         accuracy = moveAcc,
+                        isCheckAfter = isCheckAfter,
                         fenBefore = move.fenBefore,
                         fenAfter = move.fenAfter
                     )
@@ -158,6 +171,10 @@ class GameReviewer(private val context: Context) {
 
             val whiteAcc = if (whiteAccuracies.isEmpty()) 100.0 else whiteAccuracies.average()
             val blackAcc = if (blackAccuracies.isEmpty()) 100.0 else blackAccuracies.average()
+            val whiteEstElo = MoveClassifier.estimateGameRating(whiteAcc, game.whiteElo, game.blackElo)
+            val blackEstElo = MoveClassifier.estimateGameRating(blackAcc, game.blackElo, game.whiteElo)
+            val whitePhases = MoveClassifier.computePhaseSummary(analyzedMoves, forWhite = true)
+            val blackPhases = MoveClassifier.computePhaseSummary(analyzedMoves, forWhite = false)
 
             val report = GameReviewReport(
                 gameId = game.id,
@@ -169,9 +186,14 @@ class GameReviewer(private val context: Context) {
                 date = game.date,
                 timeControl = game.timeControl,
                 eco = game.eco,
+                openingName = game.eco,
                 startingFen = game.startingFen,
                 whiteAccuracy = whiteAcc,
                 blackAccuracy = blackAcc,
+                whiteEstimatedElo = whiteEstElo,
+                blackEstimatedElo = blackEstElo,
+                whitePhases = whitePhases,
+                blackPhases = blackPhases,
                 speedLabel = speed.label,
                 analyzedAtMs = System.currentTimeMillis(),
                 moves = analyzedMoves

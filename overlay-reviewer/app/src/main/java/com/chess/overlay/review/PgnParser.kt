@@ -645,6 +645,114 @@ object PgnParser {
         return false
     }
 
+    internal fun uciToSan(fen: String, uci: String): String? {
+        return try {
+            val state = parseFenState(fen)
+            val legal = generateLegalMoves(state)
+            val mv = legal.firstOrNull { it.uci.equals(uci, ignoreCase = true) } ?: return null
+            if (mv.isCastling) {
+                val base = if (mv.to[0] == 'g') "O-O" else "O-O-O"
+                val next = applyLegalMove(state, mv)
+                return base + checkSuffix(next)
+            }
+            val sb = StringBuilder()
+            val pLower = mv.piece.lowercaseChar()
+            if (pLower != 'p') {
+                sb.append(pLower.uppercaseChar())
+                val ambig = legal.filter {
+                    it !== mv && it.piece == mv.piece && it.to == mv.to
+                }
+                if (ambig.isNotEmpty()) {
+                    val sameFile = ambig.any { it.from[0] == mv.from[0] }
+                    val sameRank = ambig.any { it.from[1] == mv.from[1] }
+                    when {
+                        !sameFile -> sb.append(mv.from[0])
+                        !sameRank -> sb.append(mv.from[1])
+                        else -> sb.append(mv.from)
+                    }
+                }
+            } else if (mv.capturedPiece != null) {
+                sb.append(mv.from[0])
+            }
+            if (mv.capturedPiece != null) sb.append('x')
+            sb.append(mv.to)
+            if (mv.promotionPiece != null) {
+                sb.append('=').append(mv.promotionPiece.uppercaseChar())
+            }
+            val next = applyLegalMove(state, mv)
+            sb.append(checkSuffix(next))
+            sb.toString()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun checkSuffix(nextState: InternalState): String {
+        val kChar = if (nextState.whiteToMove) 'K' else 'k'
+        val kSq = nextState.board.entries.firstOrNull { it.value == kChar }?.key ?: return ""
+        val inCheck = isSquareAttacked(nextState.board, kSq, !nextState.whiteToMove)
+        if (!inCheck) return ""
+        return if (generateLegalMoves(nextState).isEmpty()) "#" else "+"
+    }
+
+    internal fun applyUciMove(fen: String, uci: String): Pair<String, Map<String, Char>>? {
+        return try {
+            val state = parseFenState(fen)
+            val legal = generateLegalMoves(state)
+            val mv = legal.firstOrNull { it.uci.equals(uci, ignoreCase = true) } ?: return null
+            val next = applyLegalMove(state, mv)
+            next.toFen() to next.board
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    internal fun legalTargetsFrom(fen: String, square: String): List<LegalMove> {
+        return try {
+            val state = parseFenState(fen)
+            generateLegalMoves(state).filter { it.from == square }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    internal fun findKingInCheckSquare(board: Map<String, Char>, whiteToMove: Boolean): String? {
+        val kChar = if (whiteToMove) 'K' else 'k'
+        val kSq = board.entries.firstOrNull { it.value == kChar }?.key ?: return null
+        return if (isSquareAttacked(board, kSq, !whiteToMove)) kSq else null
+    }
+
+    data class MaterialInfo(
+        val capturedByWhite: String, // Black pieces captured by White, rendered as symbols
+        val capturedByBlack: String, // White pieces captured by Black, rendered as symbols
+        val whiteAdvantage: Int      // Positive = White ahead, negative = Black ahead
+    )
+
+    internal fun materialInfo(board: Map<String, Char>): MaterialInfo {
+        val startCounts = mapOf('P' to 8, 'N' to 2, 'B' to 2, 'R' to 2, 'Q' to 1, 'p' to 8, 'n' to 2, 'b' to 2, 'r' to 2, 'q' to 1)
+        val present = HashMap<Char, Int>()
+        var wMat = 0
+        var bMat = 0
+        for ((_, p) in board) {
+            present[p] = (present[p] ?: 0) + 1
+            val v = MoveClassifier.pieceValue(p)
+            if (p.isUpperCase()) wMat += v else bMat += v
+        }
+        val orderWhite = listOf('q' to "♛", 'r' to "♜", 'b' to "♝", 'n' to "♞", 'p' to "♟")
+        val orderBlack = listOf('Q' to "♕", 'R' to "♖", 'B' to "♗", 'N' to "♘", 'P' to "♙")
+        val byWhite = StringBuilder()
+        for ((ch, sym) in orderWhite) {
+            val missing = ((startCounts[ch] ?: 0) - (present[ch] ?: 0)).coerceAtLeast(0)
+            repeat(missing) { byWhite.append(sym) }
+        }
+        val byBlack = StringBuilder()
+        for ((ch, sym) in orderBlack) {
+            val missing = ((startCounts[ch] ?: 0) - (present[ch] ?: 0)).coerceAtLeast(0)
+            repeat(missing) { byBlack.append(sym) }
+        }
+        return MaterialInfo(byWhite.toString(), byBlack.toString(), wMat - bMat)
+    }
+
     private fun sqName(fileIdx: Int, rankIdx: Int): String = "${'a' + fileIdx}${'1' + rankIdx}"
 
     private val BISHOP_DIRS = arrayOf(

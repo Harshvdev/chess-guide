@@ -199,4 +199,47 @@ object MoveClassifier {
             else -> MoveClassification.EXCELLENT
         }
     }
+
+    /**
+     * Estimates a Chess.com-style game performance rating (Elo) from accuracy and player ratings.
+     */
+    fun estimateGameRating(accuracy: Double, playerElo: Int, opponentElo: Int): Int {
+        val safeAcc = if (accuracy.isFinite()) accuracy.coerceIn(0.0, 100.0) else 50.0
+        val base = ((playerElo + opponentElo) / 2.0).coerceIn(400.0, 2900.0)
+        // Accuracy ~72% ~= playing at rating level; scale smoothly above/below
+        val delta = ((safeAcc - 72.0) / 28.0) * 550.0
+        val estimated = (base + delta).toInt().coerceIn(250, 3200)
+        return ((estimated + 25) / 50) * 50
+    }
+
+    /**
+     * Splits analyzed moves into Opening (<= move 10), Middlegame (non-pawn material > 24),
+     * and Endgame (non-pawn material <= 24 after opening) and grades each phase by average accuracy.
+     */
+    fun computePhaseSummary(moves: List<AnalyzedMove>, forWhite: Boolean): GamePhaseSummary {
+        val openingAcc = mutableListOf<Double>()
+        val midAcc = mutableListOf<Double>()
+        val endAcc = mutableListOf<Double>()
+
+        for (m in moves) {
+            if (m.isWhite != forWhite) continue
+            val board = PgnParser.parseFenState(m.fenBefore).board
+            var nonPawnMat = 0
+            for ((_, p) in board) {
+                val v = pieceValue(p)
+                if (v >= 3) nonPawnMat += v
+            }
+            when {
+                m.moveNumber <= 10 -> openingAcc.add(m.accuracy)
+                nonPawnMat <= 24 -> endAcc.add(m.accuracy)
+                else -> midAcc.add(m.accuracy)
+            }
+        }
+
+        return GamePhaseSummary(
+            opening = PhaseGrade.fromAccuracy(openingAcc.takeIf { it.isNotEmpty() }?.average()),
+            middlegame = PhaseGrade.fromAccuracy(midAcc.takeIf { it.isNotEmpty() }?.average()),
+            endgame = PhaseGrade.fromAccuracy(endAcc.takeIf { it.isNotEmpty() }?.average())
+        )
+    }
 }

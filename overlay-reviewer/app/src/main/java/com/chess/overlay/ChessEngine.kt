@@ -26,7 +26,8 @@ data class EnginePvLine(
     val multipv: Int,
     val moveUci: String,
     val scoreCp: Int? = null,
-    val mateIn: Int? = null
+    val mateIn: Int? = null,
+    val pvMoves: List<String> = emptyList()
 )
 
 data class MultiPvResult(
@@ -47,6 +48,8 @@ class ChessEngine(private val context: Context) {
     private var reader: BufferedReader? = null
     @Volatile
     private var isEngineReady = false
+    @Volatile
+    private var isShutDown = false
 
     suspend fun startEngine(): Boolean = withContext(Dispatchers.IO) {
         ioMutex.withLock {
@@ -55,6 +58,7 @@ class ChessEngine(private val context: Context) {
     }
 
     private fun startEngineLocked(): Boolean {
+        if (isShutDown) return false
         if (process != null && isEngineReady) return true
 
         try {
@@ -64,14 +68,15 @@ class ChessEngine(private val context: Context) {
                 return false
             }
 
-            if (!executable.canExecute()) {
-                executable.setExecutable(true)
-            }
-
+            if (isShutDown) return false
             Log.i(tag, "Launching Stockfish from ${executable.absolutePath}")
             val pb = ProcessBuilder(executable.absolutePath)
             pb.redirectErrorStream(true)
             val proc = pb.start()
+            if (isShutDown) {
+                try { proc.destroyForcibly() } catch (_: Exception) {}
+                return false
+            }
             process = proc
 
             val outWriter = OutputStreamWriter(proc.outputStream)
@@ -137,32 +142,35 @@ class ChessEngine(private val context: Context) {
 
     suspend fun findBestMove(fen: String, movetimeMs: Int = 350): EngineResult? =
         withContext(Dispatchers.IO) {
-            if (fen.contains('\n') || fen.contains('\r')) {
-                Log.w(tag, "Rejected FEN containing newline")
+            val cleanFen = fen.trim()
+            if (!fenRegex.matches(cleanFen)) {
+                Log.w(tag, "Rejected invalid FEN format")
                 return@withContext null
             }
+            val clampedMoveTime = movetimeMs.coerceIn(50, 30_000)
             ioMutex.withLock {
                 if (!isEngineReady && !startEngineLocked()) {
                     return@withLock null
                 }
 
+                val activeProc = process ?: return@withLock null
                 try {
                     val w = writer ?: return@withLock null
                     val r = reader ?: return@withLock null
 
-                    w.write("position fen $fen\n")
-                    w.write("go movetime $movetimeMs\n")
+                    w.write("position fen $cleanFen\n")
+                    w.write("go movetime $clampedMoveTime\n")
                     w.flush()
 
                     var bestMove: String? = null
                     var scoreCp: Int? = null
                     var mateIn: Int? = null
                     val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
-                    val watchdog = GlobalScope.launch(Dispatchers.Default) {
-                        delay(movetimeMs + 10_000L)
+                    val watchdog = kotlinx.coroutines.CoroutineScope(Dispatchers.Default).launch {
+                        delay(clampedMoveTime + 10_000L)
                         timedOut.set(true)
                         Log.w(tag, "Stockfish search timed out; destroying process to unblock readLine")
-                        destroyProcess()
+                        destroyProcess(activeProc)
                     }
 
                     try {
@@ -190,7 +198,7 @@ class ChessEngine(private val context: Context) {
 
                             if (currentLine.startsWith("bestmove ")) {
                                 val tokens = currentLine.split(" ")
-                                if (tokens.size >= 2) {
+                                if (tokens.size >= 2 && uciRegex.matches(tokens[1])) {
                                     bestMove = tokens[1]
                                 }
                                 break
@@ -200,7 +208,7 @@ class ChessEngine(private val context: Context) {
                         watchdog.cancel()
                     }
 
-                    if (bestMove != null && bestMove.length >= 4 && bestMove != "(none)") {
+                    if (bestMove != null && bestMove.length >= 4) {
                         val from = bestMove.substring(0, 2)
                         val to = bestMove.substring(2, 4)
                         Log.i(tag, "Engine result: bestmove=$bestMove (from $from to $to), cp=$scoreCp, mate=$mateIn")
@@ -208,7 +216,7 @@ class ChessEngine(private val context: Context) {
                     }
                 } catch (e: Exception) {
                     Log.e(tag, "Error during Stockfish search", e)
-                    destroyProcess()
+                    destroyProcess(activeProc)
                 }
 
                 return@withLock null
@@ -219,6 +227,7 @@ class ChessEngine(private val context: Context) {
 
     @Volatile
     private var currentMultiPv = 1
+    private val uciRegex = Regex("^[a-h][1-8][a-h][1-8][qrbn]?$")
 
     suspend fun analyzePositionMultiPv(
         fen: String,
@@ -294,16 +303,22 @@ class ChessEngine(private val context: Context) {
                                     mateIn = parts[mateIdx + 1].toIntOrNull()
                                 }
                                 val pvIdx = parts.indexOf("pv")
-                                val firstMove = if (pvIdx != -1 && pvIdx + 1 < parts.size) parts[pvIdx + 1] else ""
+                                val pvMoves = if (pvIdx != -1 && pvIdx + 1 < parts.size) {
+                                    parts.subList(pvIdx + 1, minOf(parts.size, pvIdx + 11))
+                                        .takeWhile { uciRegex.matches(it) }
+                                } else {
+                                    emptyList()
+                                }
+                                val firstMove = pvMoves.firstOrNull().orEmpty()
                                 if (firstMove.length >= 4 && (scoreCp != null || mateIn != null)) {
-                                    pvMap[mpv] = EnginePvLine(mpv, firstMove, scoreCp, mateIn)
+                                    pvMap[mpv] = EnginePvLine(mpv, firstMove, scoreCp, mateIn, pvMoves)
                                 }
                             }
                         }
 
                         if (currentLine.startsWith("bestmove ")) {
                             val tokens = currentLine.split(" ")
-                            if (tokens.size >= 2 && tokens[1] != "(none)") {
+                            if (tokens.size >= 2 && uciRegex.matches(tokens[1])) {
                                 bestMove = tokens[1]
                             }
                             break
@@ -328,23 +343,33 @@ class ChessEngine(private val context: Context) {
      * Non-blocking shutdown safe to invoke from lifecycle callbacks (e.g. onDestroy).
      */
     fun stopEngine() {
-        destroyProcess()
+        isShutDown = true
+        val toClose = swapOutProcess(null) ?: return
+        Thread({
+            closeProcessResources(toClose.first, toClose.second, toClose.third)
+        }, "sf-shutdown").apply { isDaemon = true }.start()
+    }
+
+    private fun destroyProcess(expectedProc: Process? = null) {
+        val toClose = swapOutProcess(expectedProc) ?: return
+        closeProcessResources(toClose.first, toClose.second, toClose.third)
     }
 
     @Synchronized
-    private fun destroyProcess(expectedProc: Process? = null) {
+    private fun swapOutProcess(expectedProc: Process?): Triple<Process?, OutputStreamWriter?, BufferedReader?>? {
         if (expectedProc != null && process !== expectedProc) {
-            return
+            return null
         }
         isEngineReady = false
         currentMultiPv = 1
-        val proc = process
-        val out = writer
-        val inp = reader
+        val snap = Triple(process, writer, reader)
         process = null
         writer = null
         reader = null
+        return snap
+    }
 
+    private fun closeProcessResources(proc: Process?, out: OutputStreamWriter?, inp: BufferedReader?) {
         try {
             out?.close()
         } catch (_: Exception) {}
