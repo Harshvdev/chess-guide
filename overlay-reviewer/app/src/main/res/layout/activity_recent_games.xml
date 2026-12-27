@@ -9,22 +9,20 @@
 
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="52dp"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="12dp"
-        android:paddingVertical="10dp">
+        android:paddingHorizontal="6dp">
 
-        <com.google.android.material.button.MaterialButton
+        <ImageButton
             android:id="@+id/btnRecentBack"
-            style="@style/Widget.MaterialComponents.Button.TextButton"
-            android:layout_width="44dp"
-            android:layout_height="44dp"
-            android:minWidth="0dp"
-            android:padding="0dp"
-            android:text="←"
-            android:textColor="@color/text_primary"
-            android:textSize="22sp" />
+            android:layout_width="48dp"
+            android:layout_height="48dp"
+            android:background="?attr/selectableItemBackgroundBorderless"
+            android:contentDescription="Back"
+            android:padding="12dp"
+            android:src="@drawable/ic_nav_back"
+            app:tint="@color/text_secondary" />
 
         <TextView
             android:layout_width="0dp"
@@ -33,22 +31,23 @@
             android:layout_weight="1"
             android:text="Recent Games"
             android:textColor="@color/text_primary"
-            android:textSize="18sp"
+            android:textSize="20sp"
             android:textStyle="bold" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnPastePgn"
             style="@style/Widget.MaterialComponents.Button.OutlinedButton"
             android:layout_width="wrap_content"
-            android:layout_height="38dp"
+            android:layout_height="48dp"
+            android:layout_marginEnd="6dp"
             android:minWidth="0dp"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="14dp"
             android:text="Paste PGN"
             android:textAllCaps="false"
             android:textColor="@color/text_primary"
-            android:textSize="12sp"
+            android:textSize="13sp"
             app:cornerRadius="10dp"
-            app:strokeColor="#2E3744" />
+            app:strokeColor="@color/stroke_subtle" />
     </LinearLayout>
 
     <ProgressBar
@@ -57,6 +56,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="center_horizontal"
         android:layout_marginTop="36dp"
+        android:indeterminateTint="@color/accent"
         android:visibility="visible" />
 
     <TextView
@@ -81,6 +81,7 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingHorizontal="14dp"
+            android:paddingTop="4dp"
             android:paddingBottom="24dp" />
     </ScrollView>
 

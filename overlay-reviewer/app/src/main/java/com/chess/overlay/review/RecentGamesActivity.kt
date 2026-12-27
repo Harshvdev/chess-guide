@@ -131,19 +131,21 @@ class RecentGamesActivity : AppCompatActivity() {
             val isCached = cachedIds.contains(game.id)
             val outcome = game.outcomeLabelFor(username)
             val outcomeColor = when (outcome) {
-                "Win" -> 0xFF69F0AE.toInt()
-                "Loss" -> 0xFFFF8A80.toInt()
-                else -> 0xFFFFD54F.toInt()
+                "Win" -> 0xFF81B64C.toInt()
+                "Loss" -> 0xFFFA412D.toInt()
+                else -> 0xFFA3A3A0.toInt()
             }
 
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(14), dp(12), dp(14), dp(12))
-                background = GradientDrawable().apply {
-                    setColor(0xFF1F242C.toInt())
-                    cornerRadius = dp(12).toFloat()
-                    setStroke(dp(1), 0xFF2E3744.toInt())
-                }
+                setPadding(dp(14), dp(13), dp(14), dp(13))
+                setBackgroundResource(com.chess.overlay.R.drawable.bg_card_dark)
+                val tv = android.util.TypedValue()
+                theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+                foreground = androidx.core.content.ContextCompat.getDrawable(this@RecentGamesActivity, tv.resourceId)
+                isClickable = true
+                isFocusable = true
+                contentDescription = "${game.whiteUsername} versus ${game.blackUsername}, $outcome, ${game.timeClass}${if (isCached) ", reviewed" else ""}"
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -182,9 +184,9 @@ class RecentGamesActivity : AppCompatActivity() {
                 text = buildString {
                     append(game.timeClass.replaceFirstChar { it.uppercase() })
                     if (dateStr.isNotBlank()) append(" · $dateStr")
-                    if (isCached) append(" · Reviewed ✓")
+                    if (isCached) append(" · Reviewed")
                 }
-                setTextColor(if (isCached) 0xFF81C784.toInt() else 0xFF9DA5B4.toInt())
+                setTextColor(if (isCached) 0xFF81B64C.toInt() else 0xFFA3A3A0.toInt())
                 textSize = 12f
                 setPadding(0, dp(4), 0, 0)
             }
@@ -203,7 +205,7 @@ class RecentGamesActivity : AppCompatActivity() {
             filters = arrayOf(InputFilter.LengthFilter(PgnParser.MAX_PGN_LENGTH))
             gravity = Gravity.TOP or Gravity.START
             setTextColor(Color.WHITE)
-            setHintTextColor(0xFF7D8892.toInt())
+            setHintTextColor(0xFF777774.toInt())
         }
         val pad = (20 * resources.displayMetrics.density).toInt()
         val wrapper = LinearLayout(this).apply {

@@ -238,7 +238,14 @@ class ReviewBoardView @JvmOverloads constructor(
                 canvas.drawRect(left, top, left + sq, top + sq, if (isLight) lightSquarePaint else darkSquarePaint)
 
                 if (sqName == lastMoveFrom || sqName == lastMoveTo) {
-                    canvas.drawRect(left, top, left + sq, top + sq, if (isLight) lastMoveLightPaint else lastMoveDarkPaint)
+                    val clsHighlight = classification?.highlightColor
+                    if (clsHighlight != null) {
+                        lastMoveLightPaint.color = clsHighlight
+                        canvas.drawRect(left, top, left + sq, top + sq, lastMoveLightPaint)
+                    } else {
+                        lastMoveLightPaint.color = 0x99F6F669.toInt()
+                        canvas.drawRect(left, top, left + sq, top + sq, if (isLight) lastMoveLightPaint else lastMoveDarkPaint)
+                    }
                 }
                 if (sqName == selectedSquare) {
                     canvas.drawRect(left, top, left + sq, top + sq, selectedPaint)
@@ -307,18 +314,18 @@ class ReviewBoardView @JvmOverloads constructor(
             drawPieceDrawable(canvas, ap, tempRect)
         }
 
-        // 4. Draw classification badge on destination square (under arrow if arrow points there)
-        val cls = classification
-        val dst = lastMoveTo
-        if (cls != null && dst != null && dst.length == 2 && animProgress >= 0.85f) {
-            drawClassificationBadge(canvas, dst, cls, sq)
-        }
-
-        // 5. Draw green best-move arrow (bent L-arrow for knight moves)
+        // 4. Draw green best-move arrow (bent L-arrow for knight moves)
         val bf = bestMoveFrom
         val bt = bestMoveTo
         if (bf != null && bt != null && bf.length == 2 && bt.length == 2 && bf != bt) {
             drawArrow(canvas, bf, bt, sq)
+        }
+
+        // 5. Draw crisp classification badge on destination square (always visible on top)
+        val cls = classification
+        val dst = lastMoveTo
+        if (cls != null && dst != null && dst.length == 2 && animProgress >= 0.85f) {
+            drawClassificationBadge(canvas, dst, cls, sq)
         }
     }
 

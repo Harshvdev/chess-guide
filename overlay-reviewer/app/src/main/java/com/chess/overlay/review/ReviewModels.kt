@@ -11,18 +11,19 @@ enum class MoveClassification(
     val symbol: String,
     val badgeColor: Int,
     val iconRes: Int,
+    val highlightColor: Int,
     val textColor: Int = 0xFFFFFFFF.toInt()
 ) {
-    BRILLIANT("Brilliant", "!!", 0xFF1BADA6.toInt(), R.drawable.ic_cls_brilliant),
-    GREAT("Great", "!", 0xFF5C8BB0.toInt(), R.drawable.ic_cls_great),
-    BOOK("Book", "B", 0xFFA88865.toInt(), R.drawable.ic_cls_book),
-    BEST("Best", "★", 0xFF81B64C.toInt(), R.drawable.ic_cls_best),
-    EXCELLENT("Excellent", "✓", 0xFF96BC4B.toInt(), R.drawable.ic_cls_excellent),
-    GOOD("Good", "•", 0xFF97AF8B.toInt(), R.drawable.ic_cls_good),
-    INACCURACY("Inaccuracy", "?!", 0xFFF7C045.toInt(), R.drawable.ic_cls_inaccuracy, 0xFF1E1E1E.toInt()),
-    MISTAKE("Mistake", "?", 0xFFE58F2A.toInt(), R.drawable.ic_cls_mistake),
-    MISS("Miss", "×", 0xFFFF7769.toInt(), R.drawable.ic_cls_miss),
-    BLUNDER("Blunder", "??", 0xFFCA3431.toInt(), R.drawable.ic_cls_blunder);
+    BRILLIANT("Brilliant", "!!", 0xFF26C2A3.toInt(), R.drawable.ic_cls_brilliant, 0x7726C2A3),
+    GREAT("Great", "!", 0xFF749BBF.toInt(), R.drawable.ic_cls_great, 0x77749BBF),
+    BEST("Best", "★", 0xFF81B64C.toInt(), R.drawable.ic_cls_best, 0x779BC754),
+    EXCELLENT("Excellent", "✓", 0xFF96BC4B.toInt(), R.drawable.ic_cls_excellent, 0x77F6F669),
+    GOOD("Good", "•", 0xFF97AF8B.toInt(), R.drawable.ic_cls_good, 0x77F6F669),
+    BOOK("Book", "B", 0xFFD5A47D.toInt(), R.drawable.ic_cls_book, 0x88C89B6E.toInt()),
+    INACCURACY("Inaccuracy", "?!", 0xFFF7C045.toInt(), R.drawable.ic_cls_inaccuracy, 0x77F7C045, 0xFF1E1E1E.toInt()),
+    MISTAKE("Mistake", "?", 0xFFFFA459.toInt(), R.drawable.ic_cls_mistake, 0x77FFA459),
+    MISS("Miss", "×", 0xFFFF7769.toInt(), R.drawable.ic_cls_miss, 0x77FF7769),
+    BLUNDER("Blunder", "??", 0xFFFA412D.toInt(), R.drawable.ic_cls_blunder, 0x88FA412D.toInt());
 
     fun isKeyMoment(): Boolean = when (this) {
         BRILLIANT, GREAT, INACCURACY, MISTAKE, MISS, BLUNDER -> true

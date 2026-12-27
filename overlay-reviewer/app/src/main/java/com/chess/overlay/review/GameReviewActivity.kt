@@ -9,16 +9,17 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.os.Bundle
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
-import java.util.Locale
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -34,6 +35,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 class GameReviewActivity : AppCompatActivity() {
 
@@ -89,17 +91,18 @@ class GameReviewActivity : AppCompatActivity() {
     private var activeFen: String = ""
     private var selectedSquare: String? = null
     private var legalTargets: List<PgnParser.LegalMove> = emptyList()
+    private val analysisHistory = ArrayDeque<Triple<String, String?, String?>>() // (fen, from, to)
     private var analysisLastFrom: String? = null
     private var analysisLastTo: String? = null
     private var analysisEngine: ChessEngine? = null
     private var liveAnalysisJob: Job? = null
     private var analysisJob: Job? = null
     private var showLineJob: Job? = null
+    private var showLineFinished: Boolean = false
 
     // Horizontal move strip views with O(1) highlight updates
     private val moveChipViews = HashMap<Int, TextView>()
     private var lastHighlightedPly: Int? = null
-    private var inactiveChipBg: GradientDrawable? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,11 +110,6 @@ class GameReviewActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         viewModel = ViewModelProvider(this)[GameReviewViewModel::class.java]
-
-        inactiveChipBg = GradientDrawable().apply {
-            setColor(ContextCompat.getColor(this@GameReviewActivity, R.color.surface))
-            cornerRadius = dp(8).toFloat()
-        }
 
         ViewCompat.setOnApplyWindowInsetsListener(binding.reviewRoot) { view, windowInsets ->
             val insets = windowInsets.getInsets(
@@ -125,7 +123,6 @@ class GameReviewActivity : AppCompatActivity() {
 
         val vmReport = viewModel.report
         if (vmReport != null && viewModel.boardSnapshots.isNotEmpty()) {
-            // Instant restore across configuration changes (no Stockfish re-run)
             currentPly = viewModel.currentPly
             flipped = viewModel.flipped
             showBestArrowOverride = viewModel.showBestArrowOverride
@@ -216,12 +213,32 @@ class GameReviewActivity : AppCompatActivity() {
         }
     }
 
+    private fun pieceDrawableRes(piece: Char): Int = when (piece) {
+        'P' -> R.drawable.ic_piece_wp
+        'N' -> R.drawable.ic_piece_wn
+        'B' -> R.drawable.ic_piece_wb
+        'R' -> R.drawable.ic_piece_wr
+        'Q' -> R.drawable.ic_piece_wq
+        'K' -> R.drawable.ic_piece_wk
+        'p' -> R.drawable.ic_piece_bp
+        'n' -> R.drawable.ic_piece_bn
+        'b' -> R.drawable.ic_piece_bb
+        'r' -> R.drawable.ic_piece_br
+        'q' -> R.drawable.ic_piece_bq
+        'k' -> R.drawable.ic_piece_bk
+        else -> 0
+    }
+
     private fun setupControls() {
         binding.btnCancelLoading.setOnClickListener {
             analysisJob?.cancel()
             finish()
         }
         binding.btnSummaryBack.setOnClickListener { finish() }
+        binding.btnSummaryAnalysis.setOnClickListener {
+            showReviewPage(currentPly)
+            startAnalysisMode()
+        }
         binding.btnStartReview.setOnClickListener {
             showReviewPage(0)
         }
@@ -235,25 +252,32 @@ class GameReviewActivity : AppCompatActivity() {
         }
         binding.btnFlipBoard.setOnClickListener {
             flipped = !flipped
+            viewModel.flipped = flipped
             updatePlayerStrips(currentBoardForDisplay())
             renderCurrentState(animateMove = false)
         }
 
-        binding.btnFirst.setOnClickListener {
-            exitSpecialModes()
-            jumpToPly(0, animate = false)
-        }
         binding.btnPrev.setOnClickListener {
+            if (mode == ReviewMode.ANALYSIS && analysisHistory.size > 1) {
+                undoAnalysisMove()
+                return@setOnClickListener
+            }
             exitSpecialModes()
             jumpToPly(currentPly - 1, animate = true)
+        }
+        binding.btnPrev.setOnLongClickListener {
+            exitSpecialModes()
+            jumpToPly(0, animate = false)
+            true
         }
         binding.btnNext.setOnClickListener {
             exitSpecialModes()
             jumpToPly(currentPly + 1, animate = true)
         }
-        binding.btnLast.setOnClickListener {
+        binding.btnNext.setOnLongClickListener {
             exitSpecialModes()
             jumpToPly(report?.moves?.size ?: 0, animate = false)
+            true
         }
         binding.btnKeyNext.setOnClickListener {
             exitSpecialModes()
@@ -277,6 +301,7 @@ class GameReviewActivity : AppCompatActivity() {
             }
         }
         binding.btnBestMove.setOnClickListener {
+            if (mode == ReviewMode.RETRY) return@setOnClickListener
             if (mode == ReviewMode.ANALYSIS) {
                 showBestArrowOverride = !showBestArrowOverride
                 viewModel.showBestArrowOverride = showBestArrowOverride
@@ -296,7 +321,7 @@ class GameReviewActivity : AppCompatActivity() {
                 }
                 return@setOnClickListener
             }
-            if (mode == ReviewMode.SHOW_LINE || mode == ReviewMode.RETRY) {
+            if (mode == ReviewMode.SHOW_LINE) {
                 exitSpecialModes()
             }
             showBestArrowOverride = !showBestArrowOverride
@@ -410,17 +435,20 @@ class GameReviewActivity : AppCompatActivity() {
                     return@launch
                 }
 
+                val resolvedOpening = withContext(Dispatchers.IO) {
+                    finalReport.openingName.ifBlank { EcoLookup.lookup(this@GameReviewActivity, finalReport.eco) }
+                }
                 val snaps = withContext(Dispatchers.Default) {
                     val list = ArrayList<Map<String, Char>>(finalReport.moves.size + 1)
-                    list.add(PgnParser.parseFenState(finalReport.startingFen).board)
+                    list.add(safeStateFromFen(finalReport.startingFen)?.board ?: emptyMap())
                     for (m in finalReport.moves) {
-                        list.add(PgnParser.parseFenState(m.fenAfter).board)
+                        list.add(safeStateFromFen(m.fenAfter)?.board ?: emptyMap())
                     }
                     list
                 }
 
                 flipped = username.isNotEmpty() && finalReport.blackName.equals(username, ignoreCase = true)
-                onReportReady(finalReport, snaps, fromCache = cached != null)
+                onReportReady(finalReport.copy(openingName = resolvedOpening), snaps, fromCache = cached != null)
             } catch (_: CancellationException) {
                 // Cancelled cleanly
             } catch (e: Exception) {
@@ -432,14 +460,14 @@ class GameReviewActivity : AppCompatActivity() {
         }
     }
 
-    private fun formatOpeningDisplay(loaded: GameReviewReport): String {
-        val name = loaded.openingName.ifBlank { EcoLookup.lookup(this, loaded.eco) }
-        val eco = loaded.eco.trim()
+    private fun formatOpeningDisplay(eco: String, openingName: String): String {
+        val e = eco.trim()
+        val n = openingName.trim()
         return when {
-            name.isNotBlank() && eco.isNotBlank() && !name.equals(eco, ignoreCase = true) -> "$eco · $name"
-            name.isNotBlank() -> name
-            eco.isNotBlank() -> eco
-            else -> ""
+            n.isBlank() -> e
+            e.isBlank() -> n
+            n.equals(e, ignoreCase = true) || n.startsWith("$e ", ignoreCase = true) -> n
+            else -> "$e · $n"
         }
     }
 
@@ -451,35 +479,46 @@ class GameReviewActivity : AppCompatActivity() {
     ) {
         report = loaded
         boardSnapshots = snaps
+        currentPly = if (restoreState) currentPly.coerceIn(0, loaded.moves.size) else 0
         viewModel.report = loaded
         viewModel.boardSnapshots = snaps
         viewModel.fromCache = fromCache
         viewModel.flipped = flipped
+        viewModel.currentPly = currentPly
 
+        // Clean 2-line opening & meta display (never truncated uglily)
+        val openingDisplay = formatOpeningDisplay(loaded.eco, loaded.openingName)
+        if (openingDisplay.isNotBlank()) {
+            binding.tvSummaryOpening.visibility = View.VISIBLE
+            binding.tvSummaryOpening.text = openingDisplay
+        } else {
+            binding.tvSummaryOpening.visibility = View.GONE
+        }
         val metaParts = mutableListOf<String>()
         metaParts.add(if (fromCache) "Saved review" else "${loaded.speedLabel} review")
-        val openingDisplay = formatOpeningDisplay(loaded)
-        if (openingDisplay.isNotBlank()) metaParts.add(openingDisplay)
         if (loaded.timeControl.isNotBlank()) metaParts.add(loaded.timeControl)
         if (loaded.date.isNotBlank()) metaParts.add(loaded.date)
         if (loaded.result.isNotBlank()) metaParts.add(loaded.result)
-        val metaText = metaParts.joinToString(" · ")
+        binding.tvSummaryMeta.text = metaParts.joinToString(" · ")
 
-        binding.tvSummaryMeta.text = metaText
-        binding.tvReviewMeta.text = buildString {
-            val shortOpening = loaded.openingName.ifBlank { EcoLookup.lookup(this@GameReviewActivity, loaded.eco) }
-                .ifBlank { loaded.eco }
-            append(if (shortOpening.isNotBlank()) shortOpening else "Game Review")
-            if (loaded.result.isNotBlank()) append(" · ${loaded.result}")
-        }
+        binding.tvReviewMeta.text = "Game Review"
 
-        // Accuracy + Estimated Game Rating
-        binding.tvWhiteAccName.text = "${loaded.whiteName} (${loaded.whiteElo})"
-        binding.tvBlackAccName.text = "${loaded.blackName} (${loaded.blackElo})"
-        binding.tvWhiteAccValue.text = String.format(Locale.US, "%.1f%%", loaded.whiteAccuracy)
-        binding.tvBlackAccValue.text = String.format(Locale.US, "%.1f%%", loaded.blackAccuracy)
-        binding.tvWhiteGameRating.text = "Est. ${loaded.whiteEstimatedElo}"
-        binding.tvBlackGameRating.text = "Est. ${loaded.blackEstimatedElo}"
+        // Players + green winner border (mirrors Chess.com Screenshot 1)
+        binding.tvWhiteAccName.text = loaded.whiteName
+        binding.tvBlackAccName.text = loaded.blackName
+        binding.tvWhiteEloSub.text = "(${loaded.whiteElo})"
+        binding.tvBlackEloSub.text = "(${loaded.blackElo})"
+
+        val whiteWon = loaded.result == "1-0" || (loaded.result != "0-1" && loaded.whiteAccuracy > loaded.blackAccuracy)
+        val blackWon = loaded.result == "0-1" || (loaded.result != "1-0" && loaded.blackAccuracy > loaded.whiteAccuracy)
+        binding.whiteAvatarFrame.setBackgroundResource(if (whiteWon) R.drawable.bg_avatar_white_win else R.drawable.bg_avatar_white)
+        binding.blackAvatarFrame.setBackgroundResource(if (blackWon) R.drawable.bg_avatar_black_win else R.drawable.bg_avatar_black)
+
+        // Clean bold pills matching Screenshots 1–2 (no cluttered % inside pill)
+        binding.tvWhiteAccValue.text = String.format(Locale.US, "%.1f", loaded.whiteAccuracy)
+        binding.tvBlackAccValue.text = String.format(Locale.US, "%.1f", loaded.blackAccuracy)
+        binding.tvWhiteGameRating.text = loaded.whiteEstimatedElo.toString()
+        binding.tvBlackGameRating.text = loaded.blackEstimatedElo.toString()
 
         binding.summaryEvalGraph.setMoves(loaded.moves, currentPly)
         populateCountsTable(loaded)
@@ -511,6 +550,10 @@ class GameReviewActivity : AppCompatActivity() {
         jumpToPly(ply, animate = false)
     }
 
+    /**
+     * Chess.com Android 3-column Move Breakdown matrix:
+     * [Label (left)]  [White Count (bold colored)]  [26dp Circle Badge]  [Black Count (bold colored)]
+     */
     private fun populateCountsTable(report: GameReviewReport) {
         val container = binding.countsContainer
         container.removeAllViews()
@@ -523,56 +566,67 @@ class GameReviewActivity : AppCompatActivity() {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4), dp(6), dp(4), dp(6))
+                minimumHeight = dp(40)
+                setPadding(0, dp(4), 0, dp(4))
                 if (firstPly != null) {
+                    val tv = TypedValue()
+                    theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)
+                    foreground = ContextCompat.getDrawable(this@GameReviewActivity, tv.resourceId)
                     isClickable = true
                     isFocusable = true
-                    background = ContextCompat.getDrawable(this@GameReviewActivity, android.R.drawable.list_selector_background)
+                    contentDescription = "${cls.displayName}: White $whiteCount, Black $blackCount. Tap to jump."
                     setOnClickListener { showReviewPage(firstPly) }
                 } else {
-                    alpha = 0.45f
+                    contentDescription = "${cls.displayName}: White 0, Black 0"
                 }
-            }
-
-            val badge = ImageView(this).apply {
-                setImageResource(cls.iconRes)
-                setPadding(dp(4), dp(4), dp(4), dp(4))
-                background = makeCircleBg(cls.badgeColor)
-                contentDescription = cls.displayName
-                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
             }
 
             val nameTv = TextView(this).apply {
                 text = cls.displayName
                 setTextColor(0xFFFFFFFF.toInt())
-                textSize = 13f
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(10)
-                }
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f)
+            }
+
+            val rightGroup = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 2f)
             }
 
             val wTv = TextView(this).apply {
                 text = whiteCount.toString()
-                setTextColor(if (whiteCount > 0) 0xFFEEEED2.toInt() else 0xFF6B6965.toInt())
-                textSize = 13f
-                typeface = if (whiteCount > 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(cls.badgeColor)
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val badge = ImageView(this).apply {
+                setImageResource(cls.iconRes)
+                setPadding(dp(5), dp(5), dp(5), dp(5))
+                background = makeCircleBg(cls.badgeColor)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26))
             }
 
             val bTv = TextView(this).apply {
                 text = blackCount.toString()
-                setTextColor(if (blackCount > 0) 0xFFFFFFFF.toInt() else 0xFF6B6965.toInt())
-                textSize = 13f
-                typeface = if (blackCount > 0) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                setTextColor(cls.badgeColor)
+                textSize = 16f
+                typeface = Typeface.DEFAULT_BOLD
                 gravity = Gravity.CENTER
-                layoutParams = LinearLayout.LayoutParams(dp(42), ViewGroup.LayoutParams.WRAP_CONTENT)
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
 
-            row.addView(badge)
+            rightGroup.addView(wTv)
+            rightGroup.addView(badge)
+            rightGroup.addView(bTv)
+
             row.addView(nameTv)
-            row.addView(wTv)
-            row.addView(bTv)
+            row.addView(rightGroup)
             container.addView(row)
         }
     }
@@ -587,57 +641,76 @@ class GameReviewActivity : AppCompatActivity() {
             Triple("Endgame", R.drawable.ic_phase_endgame, report.whitePhases.endgame to report.blackPhases.endgame)
         )
 
-        for ((label, iconRes, grades) in phases) {
+        for ((label, _, grades) in phases) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(4), dp(6), dp(4), dp(6))
-            }
-
-            val icon = ImageView(this).apply {
-                setImageResource(iconRes)
-                imageTintList = ColorStateList.valueOf(0xFFB8B5B0.toInt())
-                contentDescription = label
-                layoutParams = LinearLayout.LayoutParams(dp(20), dp(20))
+                minimumHeight = dp(40)
+                setPadding(0, dp(4), 0, dp(4))
             }
 
             val titleTv = TextView(this).apply {
                 text = label
                 setTextColor(0xFFFFFFFF.toInt())
-                textSize = 13f
-                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(10)
-                }
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f)
             }
 
-            val wGradeTv = makeGradePill(grades.first)
-            val bGradeTv = makeGradePill(grades.second).apply {
-                (layoutParams as LinearLayout.LayoutParams).marginStart = dp(8)
+            val wWrap = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
+            wWrap.addView(makePhaseBadge(grades.first))
 
-            row.addView(icon)
+            val bWrap = FrameLayout(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            bWrap.addView(makePhaseBadge(grades.second))
+
             row.addView(titleTv)
-            row.addView(wGradeTv)
-            row.addView(bGradeTv)
+            row.addView(wWrap)
+            row.addView(bWrap)
             container.addView(row)
         }
     }
 
-    private fun makeGradePill(grade: PhaseGrade): TextView {
-        return TextView(this).apply {
-            text = grade.label
-            setTextColor(grade.color)
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
+    private fun makePhaseBadge(grade: PhaseGrade): View {
+        val pill = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            minWidth = dp(74)
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            background = GradientDrawable().apply {
-                setColor(0xFF262421.toInt())
-                cornerRadius = dp(6).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
         }
+        val iconRes = when (grade) {
+            PhaseGrade.EXCELLENT -> R.drawable.ic_cls_best
+            PhaseGrade.GOOD -> R.drawable.ic_cls_good
+            PhaseGrade.OKAY -> R.drawable.ic_cls_inaccuracy
+            PhaseGrade.POOR -> R.drawable.ic_cls_mistake
+            PhaseGrade.NA -> 0
+        }
+        if (iconRes != 0) {
+            val dot = ImageView(this).apply {
+                setImageResource(iconRes)
+                setPadding(dp(4), dp(4), dp(4), dp(4))
+                background = makeCircleBg(grade.color)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = LinearLayout.LayoutParams(dp(22), dp(22))
+            }
+            pill.addView(dot)
+        } else {
+            val tv = TextView(this).apply {
+                text = "—"
+                setTextColor(grade.color)
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            pill.addView(tv)
+        }
+        return pill
     }
 
     private fun makeInlineClsBadge(cls: MoveClassification): LayerDrawable? {
@@ -645,7 +718,6 @@ class GameReviewActivity : AppCompatActivity() {
         val circle = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
             setColor(cls.badgeColor)
-            setStroke(dp(1), 0x88FFFFFF.toInt())
         }
         val size = dp(16)
         val inset = dp(3)
@@ -655,6 +727,11 @@ class GameReviewActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Clean borderless Chess.com Android horizontal move strip (Screenshot 4):
+     * muted gray move numbers, colored inline badge + colored text for notable moves,
+     * crisp bordered dark box ONLY on the active move.
+     */
     private fun populateMovesStrip(report: GameReviewReport) {
         val container = binding.movesStripContainer
         container.removeAllViews()
@@ -662,11 +739,20 @@ class GameReviewActivity : AppCompatActivity() {
         lastHighlightedPly = null
 
         for (move in report.moves) {
-            val prefix = if (move.isWhite) "${move.moveNumber}. " else ""
+            if (move.isWhite) {
+                val numTv = TextView(this).apply {
+                    text = "${move.moveNumber}."
+                    setTextColor(0xFF8A8A86.toInt())
+                    textSize = 13f
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(6), 0, dp(2), 0)
+                }
+                container.addView(numTv)
+            }
+
             val showInlineBadge = when (move.classification) {
                 MoveClassification.BRILLIANT,
                 MoveClassification.GREAT,
-                MoveClassification.BOOK,
                 MoveClassification.INACCURACY,
                 MoveClassification.MISTAKE,
                 MoveClassification.MISS,
@@ -675,24 +761,27 @@ class GameReviewActivity : AppCompatActivity() {
             }
             val sideLabel = if (move.isWhite) "White" else "Black"
             val evalLabel = EvalFormatter.formatSigned(move.evalAfterCp, move.mateAfter)
+            val baseTextColor = if (showInlineBadge) move.classification.badgeColor else 0xFFEAEAE6.toInt()
+
             val chip = TextView(this).apply {
-                text = "$prefix${move.san}"
-                setTextColor(0xFFEAEAEA.toInt())
-                textSize = 13f
+                text = move.san
+                tag = baseTextColor
+                setTextColor(baseTextColor)
+                textSize = 14f
+                typeface = if (showInlineBadge) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
                 gravity = Gravity.CENTER_VERTICAL
-                minHeight = dp(40)
-                setPadding(dp(10), dp(6), dp(10), dp(6))
-                background = inactiveChipBg?.constantState?.newDrawable()?.mutate() ?: inactiveChipBg
+                minHeight = dp(36)
+                setPadding(dp(7), dp(4), dp(7), dp(4))
                 contentDescription = "$sideLabel move ${move.moveNumber}: ${move.san}, ${move.classification.displayName}, eval $evalLabel"
                 if (showInlineBadge) {
                     val badge = makeInlineClsBadge(move.classification)
                     setCompoundDrawablesRelative(badge, null, null, null)
-                    compoundDrawablePadding = dp(5)
+                    compoundDrawablePadding = dp(4)
                 }
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(6) }
+                ).apply { marginEnd = dp(4) }
                 setOnClickListener {
                     exitSpecialModes()
                     jumpToPly(move.ply, animate = true)
@@ -707,20 +796,15 @@ class GameReviewActivity : AppCompatActivity() {
         val prev = lastHighlightedPly
         if (prev != null && prev != ply) {
             moveChipViews[prev]?.apply {
-                background = inactiveChipBg?.constantState?.newDrawable()?.mutate() ?: inactiveChipBg
-                setTextColor(0xFFEAEAEA.toInt())
-                typeface = Typeface.DEFAULT
+                background = null
+                setTextColor((tag as? Int) ?: 0xFFEAEAE6.toInt())
                 isSelected = false
             }
         }
         val activeView = moveChipViews[ply]
         if (activeView != null) {
-            val cls = report?.moves?.getOrNull(ply - 1)?.classification
-            activeView.background = GradientDrawable().apply {
-                setColor(cls?.badgeColor ?: 0xFF45423E.toInt())
-                cornerRadius = dp(8).toFloat()
-            }
-            activeView.setTextColor(cls?.textColor ?: Color.WHITE)
+            activeView.setBackgroundResource(R.drawable.bg_active_move_chip)
+            activeView.setTextColor(Color.WHITE)
             activeView.typeface = Typeface.DEFAULT_BOLD
             activeView.isSelected = true
             activeView.post {
@@ -754,13 +838,36 @@ class GameReviewActivity : AppCompatActivity() {
 
     private fun currentBoardForDisplay(): Map<String, Char> {
         return if (mode == ReviewMode.ANALYSIS || mode == ReviewMode.RETRY) {
-            try {
-                PgnParser.parseFenState(activeFen).board
-            } catch (_: Exception) {
-                boardSnapshots.getOrNull(currentPly) ?: emptyMap()
-            }
+            safeStateFromFen(activeFen)?.board ?: (boardSnapshots.getOrNull(currentPly) ?: emptyMap())
         } else {
             boardSnapshots.getOrNull(currentPly) ?: emptyMap()
+        }
+    }
+
+    private fun renderMaterialIcons(container: LinearLayout, pieces: List<Char>, advantage: Int) {
+        container.removeAllViews()
+        val size = dp(15)
+        for (p in pieces.take(10)) {
+            val res = pieceDrawableRes(p)
+            if (res == 0) continue
+            val iv = ImageView(this).apply {
+                setImageResource(res)
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                    marginEnd = if (p == pieces.lastOrNull()) 0 else -dp(3)
+                }
+            }
+            container.addView(iv)
+        }
+        if (advantage > 0) {
+            val tv = TextView(this).apply {
+                text = "+$advantage"
+                setTextColor(0xFFB8B5B0.toInt())
+                textSize = 11f
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(5), 0, 0, 0)
+            }
+            container.addView(tv)
         }
     }
 
@@ -772,18 +879,33 @@ class GameReviewActivity : AppCompatActivity() {
         val topName = if (topIsWhite) "${r.whiteName} (${r.whiteElo})" else "${r.blackName} (${r.blackElo})"
         val botName = if (topIsWhite) "${r.blackName} (${r.blackElo})" else "${r.whiteName} (${r.whiteElo})"
 
-        val topCap = if (topIsWhite) mat.capturedByWhite else mat.capturedByBlack
-        val botCap = if (topIsWhite) mat.capturedByBlack else mat.capturedByWhite
+        val topPieces = if (topIsWhite) mat.capturedByWhitePieces else mat.capturedByBlackPieces
+        val botPieces = if (topIsWhite) mat.capturedByBlackPieces else mat.capturedByWhitePieces
         val topAdv = if (topIsWhite) mat.whiteAdvantage else -mat.whiteAdvantage
         val botAdv = -topAdv
 
         binding.tvTopPlayer.text = topName
-        binding.tvTopMaterial.text = if (topAdv > 0) "$topCap +$topAdv" else topCap
-        binding.topColorDot.setBackgroundColor(if (topIsWhite) 0xFFEEEED2.toInt() else 0xFF1E1D1A.toInt())
+        binding.topColorDot.setBackgroundResource(if (topIsWhite) R.drawable.bg_dot_white else R.drawable.bg_dot_black)
+        renderMaterialIcons(binding.topMaterialContainer, topPieces, topAdv)
 
         binding.tvBottomPlayer.text = botName
-        binding.tvBottomMaterial.text = if (botAdv > 0) "$botCap +$botAdv" else botCap
-        binding.bottomColorDot.setBackgroundColor(if (topIsWhite) 0xFF1E1D1A.toInt() else 0xFFEEEED2.toInt())
+        binding.bottomColorDot.setBackgroundResource(if (topIsWhite) R.drawable.bg_dot_black else R.drawable.bg_dot_white)
+        renderMaterialIcons(binding.bottomMaterialContainer, botPieces, botAdv)
+    }
+
+    private fun moveHeadlineText(move: AnalyzedMove): String {
+        return when (move.classification) {
+            MoveClassification.BRILLIANT -> "${move.san} is brilliant!"
+            MoveClassification.GREAT -> "${move.san} is a great move"
+            MoveClassification.BOOK -> "${move.san} is a book move"
+            MoveClassification.BEST -> "${move.san} is the best move"
+            MoveClassification.EXCELLENT -> "${move.san} is excellent"
+            MoveClassification.GOOD -> "${move.san} is a good move"
+            MoveClassification.INACCURACY -> "${move.san} is an inaccuracy"
+            MoveClassification.MISTAKE -> "${move.san} is a mistake"
+            MoveClassification.MISS -> "${move.san} is a miss"
+            MoveClassification.BLUNDER -> "${move.san} is a blunder"
+        }
     }
 
     private fun renderCurrentState(animateMove: Boolean) {
@@ -797,9 +919,10 @@ class GameReviewActivity : AppCompatActivity() {
             binding.reviewBoard.setState(board = board, flipped = flipped, animateMove = false)
             binding.evalBar.setEval(0, null, flipped, animate = animateEval)
             binding.ivCurrentBadge.setImageResource(R.drawable.ic_cls_good)
-            binding.ivCurrentBadge.background = makeCircleBg(0xFF45423E.toInt())
+            binding.ivCurrentBadge.background = makeCircleBg(0xFF3D3B38.toInt())
+            binding.ivCurrentBadge.contentDescription = "Starting position"
             binding.tvCurrentMoveLabel.text = "Starting position"
-            binding.tvCurrentSubLabel.text = "${r.moves.size} plies · tap Next for key moments"
+            binding.tvCurrentSubLabel.text = "${r.moves.size} plies · tap Next for key moves"
             binding.tvCurrentEval.text = EvalFormatter.formatSigned(0, null)
             return
         }
@@ -833,16 +956,15 @@ class GameReviewActivity : AppCompatActivity() {
         val cls = move.classification
         binding.ivCurrentBadge.setImageResource(cls.iconRes)
         binding.ivCurrentBadge.background = makeCircleBg(cls.badgeColor)
+        binding.ivCurrentBadge.contentDescription = cls.displayName
 
-        val movePrefix = "${move.moveNumber}${if (move.isWhite) "." else "…"}"
-        binding.tvCurrentMoveLabel.text = "$movePrefix ${move.san} · ${cls.displayName}"
+        binding.tvCurrentMoveLabel.text = moveHeadlineText(move)
         binding.tvCurrentSubLabel.text = if (shouldShowArrow && move.bestMoveSan != null) {
             val bestEval = EvalFormatter.formatSigned(move.evalBeforeCp, move.mateBefore)
             "Best: ${move.bestMoveSan} ($bestEval)"
-        } else if (move.bestMoveSan != null && !move.shouldShowBestMoveArrow()) {
-            "Best move played"
         } else {
-            cls.displayName
+            val movePrefix = "${move.moveNumber}${if (move.isWhite) "." else "…"}"
+            "$movePrefix ${move.san}"
         }
         binding.tvCurrentEval.text = EvalFormatter.formatSigned(move.evalAfterCp, move.mateAfter)
     }
@@ -866,14 +988,21 @@ class GameReviewActivity : AppCompatActivity() {
         selectedSquare = null
         legalTargets = emptyList()
 
+        // Preserve opponent's previous move highlight for clear tactical context
+        val prevMove = r.moves.getOrNull(currentPly - 2)
         updatePlayerStrips(state.board)
         binding.reviewBoard.setState(
             board = state.board,
             flipped = flipped,
+            lastMoveFrom = prevMove?.from,
+            lastMoveTo = prevMove?.to,
             interactiveEnabled = true,
             checkSquare = PgnParser.findKingInCheckSquare(state.board, move.isWhite)
         )
-        binding.tvCurrentMoveLabel.text = "Retry · Find the best move"
+        binding.ivCurrentBadge.setImageResource(R.drawable.ic_nav_retry)
+        binding.ivCurrentBadge.background = makeCircleBg(0xFF81B64C.toInt())
+        binding.ivCurrentBadge.contentDescription = "Retry mode"
+        binding.tvCurrentMoveLabel.text = "Find the best move"
         binding.tvCurrentSubLabel.text = if (move.isWhite) "White to move" else "Black to move"
         updateActionButtonStates()
     }
@@ -888,6 +1017,7 @@ class GameReviewActivity : AppCompatActivity() {
         }
         exitSpecialModes()
         mode = ReviewMode.SHOW_LINE
+        showLineFinished = false
         updateActionButtonStates()
 
         showLineJob = lifecycleScope.launch {
@@ -916,6 +1046,9 @@ class GameReviewActivity : AppCompatActivity() {
                 fen = applied.first
                 delay(900L)
             }
+            showLineFinished = true
+            binding.tvCurrentMoveLabel.text = "Engine Line Complete"
+            updateActionButtonStates()
         }
     }
 
@@ -933,6 +1066,8 @@ class GameReviewActivity : AppCompatActivity() {
         legalTargets = emptyList()
         analysisLastFrom = r.moves.getOrNull(currentPly - 1)?.from
         analysisLastTo = r.moves.getOrNull(currentPly - 1)?.to
+        analysisHistory.clear()
+        analysisHistory.addLast(Triple(activeFen, analysisLastFrom, analysisLastTo))
 
         updatePlayerStrips(state.board)
         binding.reviewBoard.setState(
@@ -946,6 +1081,30 @@ class GameReviewActivity : AppCompatActivity() {
         binding.tvCurrentMoveLabel.text = "Free Analysis"
         binding.tvCurrentSubLabel.text = "Tap a piece to explore moves"
         updateActionButtonStates()
+        runLiveAnalysis(activeFen)
+    }
+
+    private fun undoAnalysisMove() {
+        if (analysisHistory.size <= 1) return
+        analysisHistory.removeLast()
+        val prev = analysisHistory.last()
+        activeFen = prev.first
+        analysisLastFrom = prev.second
+        analysisLastTo = prev.third
+        selectedSquare = null
+        legalTargets = emptyList()
+        val state = safeStateFromFen(activeFen) ?: return
+        updatePlayerStrips(state.board)
+        binding.reviewBoard.setState(
+            board = state.board,
+            flipped = flipped,
+            lastMoveFrom = analysisLastFrom,
+            lastMoveTo = analysisLastTo,
+            checkSquare = PgnParser.findKingInCheckSquare(state.board, state.whiteToMove),
+            interactiveEnabled = true
+        )
+        binding.tvCurrentMoveLabel.text = "Free Analysis"
+        binding.tvCurrentSubLabel.text = "Analyzing..."
         runLiveAnalysis(activeFen)
     }
 
@@ -1029,8 +1188,9 @@ class GameReviewActivity : AppCompatActivity() {
                 binding.tvCurrentEval.text = EvalFormatter.formatSigned(targetMove.evalBeforeCp, targetMove.mateBefore)
                 binding.ivCurrentBadge.setImageResource(MoveClassification.BEST.iconRes)
                 binding.ivCurrentBadge.background = makeCircleBg(MoveClassification.BEST.badgeColor)
-                binding.tvCurrentMoveLabel.text = "Correct! $san"
-                binding.tvCurrentSubLabel.text = "Tap Retry or Next to continue"
+                binding.ivCurrentBadge.contentDescription = "Correct move"
+                binding.tvCurrentMoveLabel.text = "Correct! $san is best"
+                binding.tvCurrentSubLabel.text = "Tap Next for the next key moment"
                 mode = ReviewMode.NORMAL
                 updateActionButtonStates()
             } else {
@@ -1049,6 +1209,7 @@ class GameReviewActivity : AppCompatActivity() {
         activeFen = applied.first
         analysisLastFrom = match.from
         analysisLastTo = match.to
+        analysisHistory.addLast(Triple(activeFen, analysisLastFrom, analysisLastTo))
         selectedSquare = null
         legalTargets = emptyList()
         updatePlayerStrips(applied.second)
@@ -1104,11 +1265,13 @@ class GameReviewActivity : AppCompatActivity() {
     private fun exitSpecialModes() {
         showLineJob?.cancel()
         showLineJob = null
+        showLineFinished = false
         liveAnalysisJob?.cancel()
         liveAnalysisJob = null
         if (mode == ReviewMode.ANALYSIS) {
             analysisEngine?.stopEngine()
             analysisEngine = null
+            analysisHistory.clear()
         }
         analysisLastFrom = null
         analysisLastTo = null
@@ -1118,28 +1281,40 @@ class GameReviewActivity : AppCompatActivity() {
         updateActionButtonStates()
     }
 
+    private fun setActionItemState(icon: ImageView, label: TextView, active: Boolean, enabled: Boolean = true) {
+        val color = when {
+            !enabled -> 0xFF555552.toInt()
+            active -> ContextCompat.getColor(this, R.color.accent)
+            else -> ContextCompat.getColor(this, R.color.text_secondary)
+        }
+        icon.imageTintList = ColorStateList.valueOf(color)
+        label.setTextColor(color)
+    }
+
     private fun updateActionButtonStates() {
-        val activeColor = ContextCompat.getColor(this, R.color.accent)
-        val idleColor = ContextCompat.getColor(this, R.color.surface)
         val move = report?.moves?.getOrNull(currentPly - 1)
 
         val canRetry = move != null && move.classification.isRetryable() && !move.bestMoveUci.isNullOrBlank()
-        binding.btnRetry.isEnabled = canRetry || mode == ReviewMode.RETRY
-        binding.btnRetry.alpha = if (binding.btnRetry.isEnabled) 1f else 0.4f
-        binding.btnRetry.backgroundTintList = ColorStateList.valueOf(if (mode == ReviewMode.RETRY) activeColor else idleColor)
+        val retryEnabled = canRetry || mode == ReviewMode.RETRY
+        binding.btnRetry.isEnabled = retryEnabled
+        setActionItemState(binding.ivRetryIcon, binding.tvRetryLabel, active = mode == ReviewMode.RETRY, enabled = retryEnabled)
 
         val hasPv = move != null && move.pvUci.isNotEmpty()
-        binding.btnShowLine.isEnabled = hasPv || mode == ReviewMode.SHOW_LINE
-        binding.btnShowLine.alpha = if (binding.btnShowLine.isEnabled) 1f else 0.4f
-        binding.btnShowLine.text = if (mode == ReviewMode.SHOW_LINE) "Hide" else "Show"
-        binding.btnShowLine.backgroundTintList = ColorStateList.valueOf(if (mode == ReviewMode.SHOW_LINE) activeColor else idleColor)
-
-        binding.btnBestMove.backgroundTintList = ColorStateList.valueOf(
-            if (showBestArrowOverride && (mode == ReviewMode.NORMAL || mode == ReviewMode.ANALYSIS)) activeColor else idleColor
+        val showEnabled = hasPv || mode == ReviewMode.SHOW_LINE
+        binding.btnShowLine.isEnabled = showEnabled
+        binding.ivShowIcon.setImageResource(
+            if (mode == ReviewMode.SHOW_LINE && !showLineFinished) R.drawable.ic_nav_pause else R.drawable.ic_nav_play
         )
+        binding.tvShowLabel.text = if (mode == ReviewMode.SHOW_LINE) "Hide" else "Show"
+        setActionItemState(binding.ivShowIcon, binding.tvShowLabel, active = mode == ReviewMode.SHOW_LINE, enabled = showEnabled)
 
-        binding.btnAnalysis.text = if (mode == ReviewMode.ANALYSIS) "Return" else "Analysis"
-        binding.btnAnalysis.backgroundTintList = ColorStateList.valueOf(if (mode == ReviewMode.ANALYSIS) activeColor else idleColor)
+        val bestEnabled = mode != ReviewMode.RETRY
+        binding.btnBestMove.isEnabled = bestEnabled
+        val bestActive = showBestArrowOverride && (mode == ReviewMode.NORMAL || mode == ReviewMode.ANALYSIS)
+        setActionItemState(binding.ivBestIcon, binding.tvBestLabel, active = bestActive, enabled = bestEnabled)
+
+        binding.tvAnalysisLabel.text = if (mode == ReviewMode.ANALYSIS) "Return" else "Analysis"
+        setActionItemState(binding.ivAnalysisIcon, binding.tvAnalysisLabel, active = mode == ReviewMode.ANALYSIS, enabled = true)
     }
 
     private fun makeCircleBg(color: Int): GradientDrawable {

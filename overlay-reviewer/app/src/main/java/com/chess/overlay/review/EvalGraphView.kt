@@ -12,6 +12,11 @@ import android.view.MotionEvent
 import android.view.View
 import kotlin.math.roundToInt
 
+/**
+ * Clean Chess.com Android-style evaluation graph: dark charcoal top (#3D3B38) vs crisp
+ * off-white bottom (#F2F2EF), subtle midline, and colored key-moment dots pinned along
+ * the top edge of the chart.
+ */
 class EvalGraphView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -21,41 +26,29 @@ class EvalGraphView @JvmOverloads constructor(
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
 
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF21201D.toInt() }
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3D3B38.toInt() }
     private val whiteAreaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFEAE8E0.toInt()
+        color = 0xFFF2F2EF.toInt()
         style = Paint.Style.FILL
     }
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF81B64C.toInt()
-        style = Paint.Style.STROKE
-        strokeWidth = dp(2f)
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
-    }
     private val midPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x66807E7A
+        color = 0x44807E7A
         strokeWidth = dp(1f)
     }
     private val cursorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF81B64C.toInt()
+        color = 0xCC81B64C.toInt()
         strokeWidth = dp(2f)
     }
     private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
-    private val dotStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-        color = 0xFF21201D.toInt()
-        strokeWidth = dp(1f)
-    }
     private val tooltipBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xEE1A1917.toInt()
+        color = 0xEE111111.toInt()
         style = Paint.Style.FILL
     }
     private val tooltipTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFFFFFFF.toInt()
         typeface = Typeface.DEFAULT_BOLD
         textAlign = Paint.Align.CENTER
-        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10f, resources.displayMetrics)
+        textSize = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 10.5f, resources.displayMetrics)
     }
 
     private var fractions: List<Float> = emptyList()
@@ -65,7 +58,6 @@ class EvalGraphView @JvmOverloads constructor(
     private val clipPath = Path()
     private val rectF = RectF()
     private val areaPath = Path()
-    private val linePath = Path()
 
     var onPlySelected: ((Int) -> Unit)? = null
     var onPlyCommitted: ((Int) -> Unit)? = null
@@ -79,12 +71,27 @@ class EvalGraphView @JvmOverloads constructor(
         }
         this.fractions = list
         this.currentPly = currentPly.coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        updateAccessibilityDescription()
         invalidate()
     }
 
     fun setCurrentPly(ply: Int) {
         this.currentPly = ply.coerceIn(0, (fractions.size - 1).coerceAtLeast(0))
+        updateAccessibilityDescription()
         invalidate()
+    }
+
+    private fun updateAccessibilityDescription() {
+        if (movesRef.isEmpty()) {
+            contentDescription = "Evaluation graph"
+            return
+        }
+        val mv = movesRef.getOrNull(currentPly - 1)
+        contentDescription = if (mv == null) {
+            "Evaluation graph at starting position. Drag or tap to jump to a move."
+        } else {
+            "Evaluation graph at move ${mv.moveNumber} ${mv.san}, evaluation ${EvalFormatter.formatSigned(mv.evalAfterCp, mv.mateAfter)}. Drag or tap to jump to a move."
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -104,6 +111,7 @@ class EvalGraphView @JvmOverloads constructor(
             }
             MotionEvent.ACTION_UP -> {
                 isScrubbing = false
+                updateAccessibilityDescription()
                 invalidate()
                 onPlyCommitted?.invoke(currentPly)
                 performClick()
@@ -118,9 +126,7 @@ class EvalGraphView @JvmOverloads constructor(
         return super.onTouchEvent(event)
     }
 
-    override fun performClick(): Boolean {
-        return super.performClick()
-    }
+    override fun performClick(): Boolean = super.performClick()
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
@@ -128,7 +134,7 @@ class EvalGraphView @JvmOverloads constructor(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val corner = dp(10f)
+        val corner = dp(8f)
         rectF.set(0f, 0f, w, h)
         clipPath.reset()
         clipPath.addRoundRect(rectF, corner, corner, Path.Direction.CW)
@@ -147,21 +153,20 @@ class EvalGraphView @JvmOverloads constructor(
         val stepX = w / (fractions.size - 1).toFloat()
         areaPath.reset()
         areaPath.moveTo(0f, h)
-        linePath.reset()
         for (i in fractions.indices) {
             val x = i * stepX
             val y = h * (1f - fractions[i])
             areaPath.lineTo(x, y)
-            if (i == 0) linePath.moveTo(x, y) else linePath.lineTo(x, y)
         }
         areaPath.lineTo(w, h)
         areaPath.close()
 
         canvas.drawPath(areaPath, whiteAreaPaint)
-        canvas.drawPath(linePath, linePaint)
         canvas.drawLine(0f, midY, w, midY, midPaint)
 
-        // Draw subtle dots for key moments (Brilliant, Great, Mistake, Miss, Blunder)
+        // Pin key-moment dots right along the top edge (like Chess.com Android Screenshot 1)
+        val dotY = dp(5f)
+        val dotR = dp(3.8f)
         for (m in movesRef) {
             val showDot = when (m.classification) {
                 MoveClassification.BRILLIANT,
@@ -173,25 +178,20 @@ class EvalGraphView @JvmOverloads constructor(
             }
             if (!showDot) continue
             val idx = m.ply.coerceIn(0, fractions.size - 1)
-            val dx = idx * stepX
-            val dy = h * (1f - fractions[idx])
+            val dx = (idx * stepX).coerceIn(dotR + dp(2f), w - dotR - dp(2f))
             dotPaint.color = m.classification.badgeColor
-            val r = dp(3.2f)
-            canvas.drawCircle(dx, dy, r, dotPaint)
-            canvas.drawCircle(dx, dy, r, dotStrokePaint)
+            canvas.drawCircle(dx, dotY, dotR, dotPaint)
         }
 
-        // Current ply cursor
-        val cx = currentPly * stepX
-        val cy = h * (1f - fractions[currentPly])
-        canvas.drawLine(cx, 0f, cx, h, cursorPaint)
-        dotPaint.color = 0xFFFFFFFF.toInt()
-        canvas.drawCircle(cx, cy, dp(5f), dotPaint)
-        dotPaint.color = 0xFF81B64C.toInt()
-        canvas.drawCircle(cx, cy, dp(3f), dotPaint)
+        // Only draw subtle current-ply cursor when not at start OR while scrubbing
+        if (isScrubbing || currentPly > 0) {
+            val cx = currentPly * stepX
+            canvas.drawLine(cx, 0f, cx, h, cursorPaint)
+        }
 
         // Eval tooltip when scrubbing
         if (isScrubbing) {
+            val cx = currentPly * stepX
             val label = if (currentPly == 0) {
                 "Start · 0.00"
             } else {
@@ -202,9 +202,9 @@ class EvalGraphView @JvmOverloads constructor(
                 } else "0.00"
             }
             val tw = tooltipTextPaint.measureText(label) + dp(14f)
-            val th = dp(20f)
+            val th = dp(22f)
             val tx = (cx - tw / 2f).coerceIn(dp(4f), w - tw - dp(4f))
-            val ty = dp(4f)
+            val ty = dp(12f)
             rectF.set(tx, ty, tx + tw, ty + th)
             canvas.drawRoundRect(rectF, dp(6f), dp(6f), tooltipBgPaint)
             val fm = tooltipTextPaint.fontMetrics

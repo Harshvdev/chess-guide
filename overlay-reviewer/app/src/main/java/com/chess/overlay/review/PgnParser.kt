@@ -729,6 +729,8 @@ object PgnParser {
     data class MaterialInfo(
         val capturedByWhite: String, // Black pieces captured by White, rendered as symbols
         val capturedByBlack: String, // White pieces captured by Black, rendered as symbols
+        val capturedByWhitePieces: List<Char> = emptyList(),
+        val capturedByBlackPieces: List<Char> = emptyList(),
         val whiteAdvantage: Int      // Positive = White ahead, negative = Black ahead
     )
 
@@ -745,16 +747,24 @@ object PgnParser {
         val orderWhite = listOf('q' to "♛", 'r' to "♜", 'b' to "♝", 'n' to "♞", 'p' to "♟")
         val orderBlack = listOf('Q' to "♕", 'R' to "♖", 'B' to "♗", 'N' to "♘", 'P' to "♙")
         val byWhite = StringBuilder()
+        val byWhiteList = ArrayList<Char>()
         for ((ch, sym) in orderWhite) {
             val missing = ((startCounts[ch] ?: 0) - (present[ch] ?: 0)).coerceAtLeast(0)
-            repeat(missing) { byWhite.append(sym) }
+            repeat(missing) {
+                byWhite.append(sym)
+                byWhiteList.add(ch)
+            }
         }
         val byBlack = StringBuilder()
+        val byBlackList = ArrayList<Char>()
         for ((ch, sym) in orderBlack) {
             val missing = ((startCounts[ch] ?: 0) - (present[ch] ?: 0)).coerceAtLeast(0)
-            repeat(missing) { byBlack.append(sym) }
+            repeat(missing) {
+                byBlack.append(sym)
+                byBlackList.add(ch)
+            }
         }
-        return MaterialInfo(byWhite.toString(), byBlack.toString(), wMat - bMat)
+        return MaterialInfo(byWhite.toString(), byBlack.toString(), byWhiteList, byBlackList, wMat - bMat)
     }
 
     private fun sqName(fileIdx: Int, rankIdx: Int): String = "${'a' + fileIdx}${'1' + rankIdx}"

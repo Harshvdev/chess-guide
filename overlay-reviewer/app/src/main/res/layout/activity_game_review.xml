@@ -14,355 +14,404 @@
         android:orientation="vertical"
         android:visibility="gone">
 
-        <!-- Summary Top Bar -->
-        <LinearLayout
+        <!-- Clean Centered Top Bar (matches Chess.com Android) -->
+        <RelativeLayout
             android:layout_width="match_parent"
             android:layout_height="52dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="8dp">
+            android:paddingHorizontal="4dp">
 
             <ImageButton
                 android:id="@+id/btnSummaryBack"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
+                android:layout_alignParentStart="true"
+                android:layout_centerVertical="true"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Back"
                 android:padding="12dp"
                 android:src="@drawable/ic_nav_back"
-                app:tint="@color/text_primary" />
+                app:tint="@color/text_secondary" />
 
-            <LinearLayout
-                android:layout_width="0dp"
+            <TextView
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                android:layout_centerInParent="true"
+                android:text="Game Review"
+                android:textColor="@color/text_primary"
+                android:textSize="20sp"
+                android:textStyle="bold" />
 
-                <TextView
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Game Review"
-                    android:textColor="@color/text_primary"
-                    android:textSize="18sp"
-                    android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvSummaryMeta"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
-            </LinearLayout>
-        </LinearLayout>
+            <ImageButton
+                android:id="@+id/btnSummaryAnalysis"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:layout_alignParentEnd="true"
+                android:layout_centerVertical="true"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="Open board in analysis mode"
+                android:padding="12dp"
+                android:src="@drawable/ic_nav_analysis"
+                app:tint="@color/text_secondary" />
+        </RelativeLayout>
 
         <ScrollView
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_weight="1"
-            android:clipToPadding="false">
+            android:clipToPadding="false"
+            android:scrollbars="none">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="vertical"
-                android:paddingHorizontal="14dp"
-                android:paddingBottom="18dp">
+                android:paddingHorizontal="16dp"
+                android:paddingBottom="24dp">
 
-                <!-- Full-width Eval Graph -->
+                <!-- Full-width Rounded Eval Graph -->
                 <com.chess.overlay.review.EvalGraphView
                     android:id="@+id/summaryEvalGraph"
                     android:layout_width="match_parent"
-                    android:layout_height="112dp"
+                    android:layout_height="96dp"
                     android:layout_marginTop="4dp" />
 
+                <!-- Clean Opening + Meta Subtitle (2 lines max, no harsh truncation) -->
                 <TextView
-                    android:layout_width="wrap_content"
+                    android:id="@+id/tvSummaryOpening"
+                    android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="4dp"
-                    android:text="Tap anywhere on the graph to jump to that move"
+                    android:layout_marginTop="10dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:textColor="@color/text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvSummaryMeta"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="1"
                     android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
 
-                <!-- Players + Accuracy + Estimated Game Rating Card -->
-                <com.google.android.material.card.MaterialCardView
+                <!-- Players Row (3-column alignment matching Screenshots 1–2) -->
+                <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    app:cardBackgroundColor="@color/surface"
-                    app:cardCornerRadius="12dp"
-                    app:cardElevation="0dp"
-                    app:strokeColor="@color/stroke_subtle"
-                    app:strokeWidth="1dp">
+                    android:layout_marginTop="16dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                    <LinearLayout
-                        android:layout_width="match_parent"
+                    <TextView
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="12dp">
+                        android:layout_weight="1.15"
+                        android:text="Players"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
 
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="horizontal">
-
-                            <!-- White Column -->
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginEnd="6dp"
-                                android:layout_weight="1"
-                                android:background="@color/surface_elevated"
-                                android:gravity="center"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <LinearLayout
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:gravity="center_vertical"
-                                    android:orientation="horizontal">
-
-                                    <View
-                                        android:layout_width="10dp"
-                                        android:layout_height="10dp"
-                                        android:background="#EEEED2" />
-
-                                    <TextView
-                                        android:id="@+id/tvWhiteAccName"
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginStart="6dp"
-                                        android:ellipsize="end"
-                                        android:maxLines="1"
-                                        android:text="White"
-                                        android:textColor="@color/text_primary"
-                                        android:textSize="12sp"
-                                        android:textStyle="bold" />
-                                </LinearLayout>
-
-                                <TextView
-                                    android:id="@+id/tvWhiteAccValue"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="4dp"
-                                    android:text="--%"
-                                    android:textColor="#FFFFFF"
-                                    android:textSize="26sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="Accuracy"
-                                    android:textColor="@color/text_secondary"
-                                    android:textSize="10sp" />
-
-                                <TextView
-                                    android:id="@+id/tvWhiteGameRating"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="6dp"
-                                    android:background="#262421"
-                                    android:paddingHorizontal="10dp"
-                                    android:paddingVertical="3dp"
-                                    android:text="Est. --"
-                                    android:textColor="@color/accent"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-
-                            <!-- Black Column -->
-                            <LinearLayout
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_marginStart="6dp"
-                                android:layout_weight="1"
-                                android:background="@color/surface_elevated"
-                                android:gravity="center"
-                                android:orientation="vertical"
-                                android:padding="10dp">
-
-                                <LinearLayout
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:gravity="center_vertical"
-                                    android:orientation="horizontal">
-
-                                    <View
-                                        android:layout_width="10dp"
-                                        android:layout_height="10dp"
-                                        android:background="#1E1D1A" />
-
-                                    <TextView
-                                        android:id="@+id/tvBlackAccName"
-                                        android:layout_width="wrap_content"
-                                        android:layout_height="wrap_content"
-                                        android:layout_marginStart="6dp"
-                                        android:ellipsize="end"
-                                        android:maxLines="1"
-                                        android:text="Black"
-                                        android:textColor="@color/text_primary"
-                                        android:textSize="12sp"
-                                        android:textStyle="bold" />
-                                </LinearLayout>
-
-                                <TextView
-                                    android:id="@+id/tvBlackAccValue"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="4dp"
-                                    android:text="--%"
-                                    android:textColor="#FFFFFF"
-                                    android:textSize="26sp"
-                                    android:textStyle="bold" />
-
-                                <TextView
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:text="Accuracy"
-                                    android:textColor="@color/text_secondary"
-                                    android:textSize="10sp" />
-
-                                <TextView
-                                    android:id="@+id/tvBlackGameRating"
-                                    android:layout_width="wrap_content"
-                                    android:layout_height="wrap_content"
-                                    android:layout_marginTop="6dp"
-                                    android:background="#262421"
-                                    android:paddingHorizontal="10dp"
-                                    android:paddingVertical="3dp"
-                                    android:text="Est. --"
-                                    android:textColor="@color/accent"
-                                    android:textSize="12sp"
-                                    android:textStyle="bold" />
-                            </LinearLayout>
-                        </LinearLayout>
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <!-- Move Classification Counts Card (clickable rows) -->
-                <com.google.android.material.card.MaterialCardView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    app:cardBackgroundColor="@color/surface"
-                    app:cardCornerRadius="12dp"
-                    app:cardElevation="0dp"
-                    app:strokeColor="@color/stroke_subtle"
-                    app:strokeWidth="1dp">
-
+                    <!-- White Player Column -->
                     <LinearLayout
-                        android:layout_width="match_parent"
+                        android:layout_width="0dp"
                         android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="12dp">
-
-                        <LinearLayout
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
-                            android:orientation="horizontal"
-                            android:paddingHorizontal="4dp"
-                            android:paddingBottom="6dp">
-
-                            <TextView
-                                android:layout_width="0dp"
-                                android:layout_height="wrap_content"
-                                android:layout_weight="1"
-                                android:text="Move Breakdown (tap row to jump)"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="42dp"
-                                android:layout_height="wrap_content"
-                                android:gravity="center"
-                                android:text="White"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-
-                            <TextView
-                                android:layout_width="42dp"
-                                android:layout_height="wrap_content"
-                                android:gravity="center"
-                                android:text="Black"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="11sp"
-                                android:textStyle="bold" />
-                        </LinearLayout>
-
-                        <LinearLayout
-                            android:id="@+id/countsContainer"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:orientation="vertical" />
-                    </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
-
-                <!-- Game Phase Card (Opening / Middlegame / Endgame) -->
-                <com.google.android.material.card.MaterialCardView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="12dp"
-                    app:cardBackgroundColor="@color/surface"
-                    app:cardCornerRadius="12dp"
-                    app:cardElevation="0dp"
-                    app:strokeColor="@color/stroke_subtle"
-                    app:strokeWidth="1dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:orientation="vertical"
-                        android:padding="12dp">
+                        android:layout_weight="1"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
 
                         <TextView
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginBottom="8dp"
-                            android:text="Game Phases"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="11sp"
-                            android:textStyle="bold" />
-
-                        <LinearLayout
-                            android:id="@+id/phasesContainer"
+                            android:id="@+id/tvWhiteAccName"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:orientation="vertical" />
+                            android:ellipsize="end"
+                            android:gravity="center"
+                            android:maxLines="1"
+                            android:paddingHorizontal="2dp"
+                            android:text="White"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvWhiteEloSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+
+                        <FrameLayout
+                            android:id="@+id/whiteAvatarFrame"
+                            android:layout_width="68dp"
+                            android:layout_height="68dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_avatar_white"
+                            android:padding="10dp">
+
+                            <ImageView
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:contentDescription="White player"
+                                android:src="@drawable/ic_piece_wp" />
+                        </FrameLayout>
                     </LinearLayout>
-                </com.google.android.material.card.MaterialCardView>
+
+                    <!-- Black Player Column -->
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center_horizontal"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tvBlackAccName"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:gravity="center"
+                            android:maxLines="1"
+                            android:paddingHorizontal="2dp"
+                            android:text="Black"
+                            android:textColor="@color/text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvBlackEloSub"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp" />
+
+                        <FrameLayout
+                            android:id="@+id/blackAvatarFrame"
+                            android:layout_width="68dp"
+                            android:layout_height="68dp"
+                            android:layout_marginTop="6dp"
+                            android:background="@drawable/bg_avatar_black"
+                            android:padding="10dp">
+
+                            <ImageView
+                                android:layout_width="match_parent"
+                                android:layout_height="match_parent"
+                                android:contentDescription="Black player"
+                                android:src="@drawable/ic_piece_bp" />
+                        </FrameLayout>
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Accuracy Pills Row (White pill / Dark pill matching Screenshot 1) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1.15"
+                        android:text="Accuracy"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <FrameLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:paddingHorizontal="6dp">
+
+                        <TextView
+                            android:id="@+id/tvWhiteAccValue"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:background="@drawable/bg_pill_white"
+                            android:gravity="center"
+                            android:text="--"
+                            android:textColor="@color/pill_white_text"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+                    </FrameLayout>
+
+                    <FrameLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:paddingHorizontal="6dp">
+
+                        <TextView
+                            android:id="@+id/tvBlackAccValue"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:background="@drawable/bg_pill_black"
+                            android:gravity="center"
+                            android:text="--"
+                            android:textColor="@color/text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+                    </FrameLayout>
+                </LinearLayout>
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="18dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@color/divider" />
+
+                <!-- Move Classification Matrix: [Label] [White Count] [Icon] [Black Count] -->
+                <LinearLayout
+                    android:id="@+id/countsContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <View
+                    android:layout_width="match_parent"
+                    android:layout_height="1dp"
+                    android:layout_marginTop="12dp"
+                    android:layout_marginBottom="14dp"
+                    android:background="@color/divider" />
+
+                <!-- Game Rating Pills Row (matches Screenshot 2) -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1.15"
+                        android:text="Game Rating"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <FrameLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:paddingHorizontal="6dp">
+
+                        <TextView
+                            android:id="@+id/tvWhiteGameRating"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:background="@drawable/bg_pill_white"
+                            android:gravity="center"
+                            android:text="--"
+                            android:textColor="@color/pill_white_text"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+                    </FrameLayout>
+
+                    <FrameLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:paddingHorizontal="6dp">
+
+                        <TextView
+                            android:id="@+id/tvBlackGameRating"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:background="@drawable/bg_pill_black"
+                            android:gravity="center"
+                            android:text="--"
+                            android:textColor="@color/text_primary"
+                            android:textSize="20sp"
+                            android:textStyle="bold" />
+                    </FrameLayout>
+                </LinearLayout>
+
+                <!-- Game Phases Section (centered bold heading matching Screenshot 3) -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="24dp"
+                    android:gravity="center"
+                    android:text="Game Phases"
+                    android:textColor="@color/text_primary"
+                    android:textSize="19sp"
+                    android:textStyle="bold" />
+
+                <!-- Column Headers for Game Phases -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:layout_width="0dp"
+                        android:layout_height="1dp"
+                        android:layout_weight="1.15" />
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:text="White"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:gravity="center"
+                        android:text="Black"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/phasesContainer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="vertical" />
             </LinearLayout>
         </ScrollView>
 
-        <!-- Sticky Start Review CTA -->
+        <!-- Sticky Chunky 3D Green Start Review CTA -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@color/surface"
+            android:background="@color/background"
             android:paddingHorizontal="14dp"
-            android:paddingVertical="12dp">
+            android:paddingTop="8dp"
+            android:paddingBottom="14dp">
 
-            <com.google.android.material.button.MaterialButton
+            <TextView
                 android:id="@+id/btnStartReview"
                 android:layout_width="match_parent"
-                android:layout_height="52dp"
+                android:layout_height="54dp"
+                android:background="@drawable/bg_btn_green_3d"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingBottom="4dp"
                 android:text="Start Review"
-                android:textAllCaps="false"
                 android:textColor="@android:color/white"
-                android:textSize="16sp"
-                android:textStyle="bold"
-                app:backgroundTint="@color/accent"
-                app:cornerRadius="12dp" />
+                android:textSize="18sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
-    <!-- ==================== PAGE 2: PINNED REVIEW BOARD (NON-SCROLLABLE) ==================== -->
+    <!-- ==================== PAGE 2: PINNED REVIEW BOARD (SCREENSHOT 4 STYLE) ==================== -->
     <LinearLayout
         android:id="@+id/reviewPage"
         android:layout_width="match_parent"
@@ -370,67 +419,71 @@
         android:orientation="vertical"
         android:visibility="gone">
 
-        <!-- Review Top Bar -->
-        <LinearLayout
+        <!-- Clean Centered Top Bar -->
+        <RelativeLayout
             android:layout_width="match_parent"
             android:layout_height="48dp"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
             android:paddingHorizontal="4dp">
 
             <ImageButton
                 android:id="@+id/btnBackToSummary"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
+                android:layout_alignParentStart="true"
+                android:layout_centerVertical="true"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Back to Summary"
                 android:padding="12dp"
-                android:src="@drawable/ic_nav_summary"
-                app:tint="@color/text_primary" />
+                android:src="@drawable/ic_nav_back"
+                app:tint="@color/text_secondary" />
 
             <TextView
                 android:id="@+id/tvReviewMeta"
-                android:layout_width="0dp"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
+                android:layout_centerInParent="true"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Review"
+                android:maxWidth="220dp"
+                android:text="Game Review"
                 android:textColor="@color/text_primary"
-                android:textSize="14sp"
+                android:textSize="18sp"
                 android:textStyle="bold" />
 
             <ImageButton
                 android:id="@+id/btnFlipBoard"
                 android:layout_width="48dp"
                 android:layout_height="48dp"
+                android:layout_alignParentEnd="true"
+                android:layout_centerVertical="true"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Flip Board"
                 android:padding="12dp"
                 android:src="@drawable/ic_nav_flip"
-                app:tint="@color/text_primary" />
-        </LinearLayout>
+                app:tint="@color/text_secondary" />
+        </RelativeLayout>
 
-        <!-- Top Player Strip -->
+        <!-- Top Player Strip (username truncates cleanly, never crushes material!) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="4dp">
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp">
 
             <View
                 android:id="@+id/topColorDot"
-                android:layout_width="12dp"
-                android:layout_height="12dp"
-                android:background="#1E1D1A" />
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:background="@drawable/bg_dot_black" />
 
             <TextView
                 android:id="@+id/tvTopPlayer"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
+                android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="Opponent"
@@ -438,30 +491,26 @@
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/tvTopMaterial"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
+            <LinearLayout
+                android:id="@+id/topMaterialContainer"
+                android:layout_width="wrap_content"
+                android:layout_height="18dp"
                 android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
         </LinearLayout>
 
-        <!-- Pinned Eval Bar + Board (stays non-scrollable and fits short screens) -->
+        <!-- Edge-to-Edge Pinned Eval Bar + Board -->
         <androidx.constraintlayout.widget.ConstraintLayout
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1"
-            android:paddingHorizontal="4dp">
+            android:layout_weight="1">
 
             <com.chess.overlay.review.EvalBarView
                 android:id="@+id/evalBar"
-                android:layout_width="22dp"
+                android:layout_width="16dp"
                 android:layout_height="0dp"
-                android:layout_marginEnd="4dp"
+                android:layout_marginEnd="2dp"
                 app:layout_constraintBottom_toBottomOf="@id/reviewBoard"
                 app:layout_constraintEnd_toStartOf="@id/reviewBoard"
                 app:layout_constraintHorizontal_chainStyle="packed"
@@ -485,20 +534,21 @@
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="12dp"
-            android:paddingVertical="4dp">
+            android:paddingHorizontal="10dp"
+            android:paddingVertical="6dp">
 
             <View
                 android:id="@+id/bottomColorDot"
-                android:layout_width="12dp"
-                android:layout_height="12dp"
-                android:background="#EEEED2" />
+                android:layout_width="14dp"
+                android:layout_height="14dp"
+                android:background="@drawable/bg_dot_white" />
 
             <TextView
                 android:id="@+id/tvBottomPlayer"
-                android:layout_width="wrap_content"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
+                android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
                 android:text="You"
@@ -506,29 +556,27 @@
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
-            <TextView
-                android:id="@+id/tvBottomMaterial"
-                android:layout_width="0dp"
-                android:layout_height="wrap_content"
+            <LinearLayout
+                android:id="@+id/bottomMaterialContainer"
+                android:layout_width="wrap_content"
+                android:layout_height="18dp"
                 android:layout_marginStart="8dp"
-                android:layout_weight="1"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/text_secondary"
-                android:textSize="12sp" />
+                android:gravity="center_vertical"
+                android:orientation="horizontal" />
         </LinearLayout>
 
-        <!-- Compact Move Grade Strip (NO avatar, NO coach paragraph) -->
+        <!-- Sleek Rounded Move Grade Strip (NO avatar, NO coach paragraph) -->
         <LinearLayout
+            android:id="@+id/gradeStripCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginHorizontal="10dp"
-            android:layout_marginTop="4dp"
-            android:background="@color/surface"
+            android:layout_marginTop="2dp"
+            android:background="@drawable/bg_grade_strip"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="8dp">
+            android:paddingHorizontal="12dp"
+            android:paddingVertical="9dp">
 
             <ImageView
                 android:id="@+id/ivCurrentBadge"
@@ -562,15 +610,16 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:textColor="@color/text_secondary"
-                    android:textSize="11sp" />
+                    android:textSize="12sp" />
             </LinearLayout>
 
             <TextView
                 android:id="@+id/tvCurrentEval"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:background="@color/surface_elevated"
-                android:paddingHorizontal="8dp"
+                android:layout_marginStart="8dp"
+                android:background="@drawable/bg_eval_pill"
+                android:paddingHorizontal="9dp"
                 android:paddingVertical="4dp"
                 android:text="0.00"
                 android:textColor="@color/text_primary"
@@ -578,205 +627,222 @@
                 android:textStyle="bold" />
         </LinearLayout>
 
-        <!-- Horizontal Scrollable Move Strip (Chess.com Android style) -->
-        <HorizontalScrollView
-            android:id="@+id/movesScrollView"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:clipToPadding="false"
-            android:paddingHorizontal="10dp"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:id="@+id/movesStripContainer"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal" />
-        </HorizontalScrollView>
-
-        <View
-            android:layout_width="match_parent"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
-
-        <!-- Action Row: Retry / Show / Best / Analysis -->
+        <!-- Integrated Horizontal Move Strip Row (<  moves...  >, Screenshot 4!) -->
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingHorizontal="8dp"
-            android:paddingBottom="4dp">
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnRetry"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_marginHorizontal="2dp"
-                android:layout_weight="1"
-                android:contentDescription="Retry move"
-                android:insetTop="2dp"
-                android:insetBottom="2dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="4dp"
-                android:text="Retry"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="11sp"
-                app:backgroundTint="@color/surface"
-                app:cornerRadius="8dp"
-                app:icon="@drawable/ic_nav_retry"
-                app:iconGravity="top"
-                app:iconPadding="2dp"
-                app:iconSize="16dp"
-                app:iconTint="@color/text_primary" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnShowLine"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_marginHorizontal="2dp"
-                android:layout_weight="1"
-                android:contentDescription="Show engine line"
-                android:insetTop="2dp"
-                android:insetBottom="2dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="4dp"
-                android:text="Show"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="11sp"
-                app:backgroundTint="@color/surface"
-                app:cornerRadius="8dp"
-                app:icon="@drawable/ic_nav_show"
-                app:iconGravity="top"
-                app:iconPadding="2dp"
-                app:iconSize="16dp"
-                app:iconTint="@color/text_primary" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnBestMove"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_marginHorizontal="2dp"
-                android:layout_weight="1"
-                android:contentDescription="Toggle best move arrow"
-                android:insetTop="2dp"
-                android:insetBottom="2dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="4dp"
-                android:text="Best"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="11sp"
-                app:backgroundTint="@color/surface"
-                app:cornerRadius="8dp"
-                app:icon="@drawable/ic_nav_best"
-                app:iconGravity="top"
-                app:iconPadding="2dp"
-                app:iconSize="16dp"
-                app:iconTint="@color/text_primary" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnAnalysis"
-                style="@style/Widget.MaterialComponents.Button.TextButton"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_marginHorizontal="2dp"
-                android:layout_weight="1"
-                android:contentDescription="Free self analysis"
-                android:insetTop="2dp"
-                android:insetBottom="2dp"
-                android:minWidth="0dp"
-                android:paddingHorizontal="4dp"
-                android:text="Analysis"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="11sp"
-                app:backgroundTint="@color/surface"
-                app:cornerRadius="8dp"
-                app:icon="@drawable/ic_nav_analysis"
-                app:iconGravity="top"
-                app:iconPadding="2dp"
-                app:iconSize="16dp"
-                app:iconTint="@color/text_primary" />
-        </LinearLayout>
-
-        <!-- Bottom Navigation Bar (48dp vector icons + contentDescriptions) -->
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="52dp"
-            android:background="@color/surface"
+            android:layout_height="48dp"
+            android:layout_marginTop="4dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="6dp">
-
-            <ImageButton
-                android:id="@+id/btnFirst"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="First move"
-                android:padding="12dp"
-                android:src="@drawable/ic_nav_first"
-                app:tint="@color/text_primary" />
+            android:paddingHorizontal="2dp">
 
             <ImageButton
                 android:id="@+id/btnPrev"
-                android:layout_width="0dp"
+                android:layout_width="44dp"
                 android:layout_height="48dp"
-                android:layout_weight="1"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Previous move"
-                android:padding="12dp"
+                android:contentDescription="Previous move (long-press for start)"
+                android:padding="10dp"
                 android:src="@drawable/ic_nav_prev"
-                app:tint="@color/text_primary" />
+                app:tint="@color/text_secondary" />
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnKeyNext"
+            <FrameLayout
                 android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_marginHorizontal="4dp"
-                android:layout_weight="1.8"
-                android:contentDescription="Jump to next key moment"
-                android:text="Next"
-                android:textAllCaps="false"
-                android:textColor="@android:color/white"
-                android:textSize="13sp"
-                android:textStyle="bold"
-                app:backgroundTint="@color/accent"
-                app:cornerRadius="10dp"
-                app:icon="@drawable/ic_nav_key_next"
-                app:iconGravity="textEnd"
-                app:iconSize="16dp"
-                app:iconTint="@android:color/white" />
+                android:layout_height="match_parent"
+                android:layout_weight="1">
+
+                <HorizontalScrollView
+                    android:id="@+id/movesScrollView"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:clipToPadding="false"
+                    android:fillViewport="false"
+                    android:paddingHorizontal="8dp"
+                    android:scrollbars="none">
+
+                    <LinearLayout
+                        android:id="@+id/movesStripContainer"
+                        android:layout_width="wrap_content"
+                        android:layout_height="match_parent"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal" />
+                </HorizontalScrollView>
+
+                <View
+                    android:layout_width="18dp"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="start"
+                    android:background="@drawable/bg_fade_left" />
+
+                <View
+                    android:layout_width="18dp"
+                    android:layout_height="match_parent"
+                    android:layout_gravity="end"
+                    android:background="@drawable/bg_fade_right" />
+            </FrameLayout>
 
             <ImageButton
                 android:id="@+id/btnNext"
-                android:layout_width="0dp"
+                android:layout_width="44dp"
                 android:layout_height="48dp"
-                android:layout_weight="1"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Next move"
-                android:padding="12dp"
+                android:contentDescription="Next move (long-press for end)"
+                android:padding="10dp"
                 android:src="@drawable/ic_nav_next"
-                app:tint="@color/text_primary" />
+                app:tint="@color/text_secondary" />
+        </LinearLayout>
 
-            <ImageButton
-                android:id="@+id/btnLast"
+        <!-- Single Clean Bottom Action Bar (Retry / Show / Best / Analysis + Big Green Next) -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="64dp"
+            android:background="@color/background"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="8dp"
+            android:paddingTop="4dp"
+            android:paddingBottom="10dp">
+
+            <LinearLayout
+                android:id="@+id/btnRetry"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="52dp"
                 android:layout_weight="1"
                 android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Last move"
-                android:padding="12dp"
-                android:src="@drawable/ic_nav_last"
-                app:tint="@color/text_primary" />
+                android:clickable="true"
+                android:contentDescription="Retry move"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivRetryIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_nav_retry"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    android:id="@+id/tvRetryLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Retry"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnShowLine"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="Show engine line"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivShowIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_nav_play"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    android:id="@+id/tvShowLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Show"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnBestMove"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="Toggle best move arrow"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivBestIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_nav_best"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    android:id="@+id/tvBestLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Best"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnAnalysis"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="Free self analysis"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivAnalysisIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_nav_analysis"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    android:id="@+id/tvAnalysisLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Analysis"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/btnKeyNext"
+                android:layout_width="0dp"
+                android:layout_height="48dp"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1.75"
+                android:background="@drawable/bg_btn_green_3d"
+                android:clickable="true"
+                android:contentDescription="Jump to next key moment"
+                android:focusable="true"
+                android:gravity="center"
+                android:paddingBottom="4dp"
+                android:text="Next"
+                android:textColor="@android:color/white"
+                android:textSize="16sp"
+                android:textStyle="bold" />
         </LinearLayout>
     </LinearLayout>
 
@@ -785,7 +851,7 @@
         android:id="@+id/loadingOverlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#F0262421"
+        android:background="#F50A0A0A"
         android:clickable="true"
         android:focusable="true">
 
