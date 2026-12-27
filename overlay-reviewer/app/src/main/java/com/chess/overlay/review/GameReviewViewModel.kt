@@ -14,4 +14,5 @@ class GameReviewViewModel : ViewModel() {
     var flipped: Boolean = false
     var showingSummary: Boolean = true
     var showBestArrowOverride: Boolean = true
+    var explainExpanded: Boolean = false
 }

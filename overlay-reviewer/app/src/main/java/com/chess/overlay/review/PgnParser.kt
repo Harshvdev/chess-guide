@@ -72,6 +72,7 @@ object PgnParser {
 
         val startFen = headers["FEN"]?.takeIf { it.isNotBlank() } ?: DEFAULT_START_FEN
         var state = parseFenState(startFen)
+        val normalizedStartFen = state.toFen()
         val startingBoard = HashMap(state.board)
 
         val sanTokens = extractSanTokens(moveTextBuilder.toString())
@@ -151,7 +152,7 @@ object PgnParser {
             eco = eco,
             openingName = openingName,
             pgn = pgn,
-            startingFen = startFen,
+            startingFen = normalizedStartFen,
             startingBoard = startingBoard,
             moves = parsedMoves
         )
@@ -242,8 +243,14 @@ object PgnParser {
             }
     }
 
+    private val CASTLING_REGEX = Regex("""^(?:-|K?Q?k?q?)$""")
+
     internal fun parseFenState(fen: String): InternalState {
-        val parts = fen.trim().split(WS_REGEX)
+        val trimmed = fen.trim()
+        if (trimmed.length > 128) {
+            throw IllegalArgumentException("Invalid FEN: exceeds maximum length")
+        }
+        val parts = trimmed.split(WS_REGEX)
         if (parts.size < 2) {
             throw IllegalArgumentException("Invalid FEN: missing fields")
         }
@@ -253,6 +260,9 @@ object PgnParser {
             throw IllegalArgumentException("Invalid FEN: expected 8 ranks, got ${ranks.size}")
         }
         val validPieces = "pnbrqkPNBRQK"
+        var whiteKings = 0
+        var blackKings = 0
+        var pieceCount = 0
         for (rIdx in ranks.indices) {
             val rank = 8 - rIdx
             var fileIdx = 0
@@ -265,6 +275,9 @@ object PgnParser {
                     }
                     val sq = "${'a' + fileIdx}$rank"
                     board[sq] = ch
+                    pieceCount++
+                    if (ch == 'K') whiteKings++
+                    if (ch == 'k') blackKings++
                     fileIdx++
                 } else {
                     throw IllegalArgumentException("Invalid FEN: unexpected character '$ch'")
@@ -274,22 +287,31 @@ object PgnParser {
                 throw IllegalArgumentException("Invalid FEN: rank $rank has $fileIdx files instead of 8")
             }
         }
+        if (whiteKings != 1 || blackKings != 1) {
+            throw IllegalArgumentException("Invalid FEN: expected exactly one king per side")
+        }
+        if (pieceCount > 32) {
+            throw IllegalArgumentException("Invalid FEN: piece count exceeds 32")
+        }
         val sideStr = parts.getOrNull(1) ?: "w"
         if (sideStr != "w" && sideStr != "b") {
             throw IllegalArgumentException("Invalid FEN: active color must be 'w' or 'b'")
         }
         val whiteToMove = sideStr == "w"
-        val castStr = parts.getOrNull(2).orEmpty()
+        val rawCast = parts.getOrNull(2).orEmpty().ifEmpty { "-" }
+        if (!CASTLING_REGEX.matches(rawCast)) {
+            throw IllegalArgumentException("Invalid FEN: invalid castling rights")
+        }
         val castling = CastlingRights(
-            whiteKingside = castStr.contains('K'),
-            whiteQueenside = castStr.contains('Q'),
-            blackKingside = castStr.contains('k'),
-            blackQueenside = castStr.contains('q')
+            whiteKingside = rawCast.contains('K'),
+            whiteQueenside = rawCast.contains('Q'),
+            blackKingside = rawCast.contains('k'),
+            blackQueenside = rawCast.contains('q')
         )
         val rawEp = parts.getOrNull(3)
         val ep = if (rawEp != null && rawEp != "-" && EN_PASSANT_REGEX.matches(rawEp)) rawEp else null
-        val half = (parts.getOrNull(4)?.toIntOrNull() ?: 0).coerceAtLeast(0)
-        val full = (parts.getOrNull(5)?.toIntOrNull() ?: 1).coerceAtLeast(1)
+        val half = (parts.getOrNull(4)?.toIntOrNull() ?: 0).coerceIn(0, 999_999)
+        val full = (parts.getOrNull(5)?.toIntOrNull() ?: 1).coerceIn(1, 999_999)
         return InternalState(board, whiteToMove, castling, ep, half, full)
     }
 
@@ -649,43 +671,61 @@ object PgnParser {
         return false
     }
 
+    internal data class UciStep(
+        val san: String,
+        val move: LegalMove,
+        val nextState: InternalState
+    )
+
+    internal fun stepUciMove(state: InternalState, uci: String): UciStep? {
+        return try {
+            val legal = generateLegalMoves(state)
+            val mv = legal.firstOrNull { it.uci.equals(uci, ignoreCase = true) } ?: return null
+            val next = applyLegalMove(state, mv)
+            val san = formatSan(legal, mv, next)
+            UciStep(san = san, move = mv, nextState = next)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun formatSan(legal: List<LegalMove>, mv: LegalMove, nextState: InternalState): String {
+        if (mv.isCastling) {
+            val base = if (mv.to[0] == 'g') "O-O" else "O-O-O"
+            return base + checkSuffix(nextState)
+        }
+        val sb = StringBuilder()
+        val pLower = mv.piece.lowercaseChar()
+        if (pLower != 'p') {
+            sb.append(pLower.uppercaseChar())
+            val ambig = legal.filter {
+                it !== mv && it.piece == mv.piece && it.to == mv.to
+            }
+            if (ambig.isNotEmpty()) {
+                val sameFile = ambig.any { it.from[0] == mv.from[0] }
+                val sameRank = ambig.any { it.from[1] == mv.from[1] }
+                when {
+                    !sameFile -> sb.append(mv.from[0])
+                    !sameRank -> sb.append(mv.from[1])
+                    else -> sb.append(mv.from)
+                }
+            }
+        } else if (mv.capturedPiece != null) {
+            sb.append(mv.from[0])
+        }
+        if (mv.capturedPiece != null) sb.append('x')
+        sb.append(mv.to)
+        if (mv.promotionPiece != null) {
+            sb.append('=').append(mv.promotionPiece.uppercaseChar())
+        }
+        sb.append(checkSuffix(nextState))
+        return sb.toString()
+    }
+
     internal fun uciToSan(fen: String, uci: String): String? {
         return try {
             val state = parseFenState(fen)
-            val legal = generateLegalMoves(state)
-            val mv = legal.firstOrNull { it.uci.equals(uci, ignoreCase = true) } ?: return null
-            if (mv.isCastling) {
-                val base = if (mv.to[0] == 'g') "O-O" else "O-O-O"
-                val next = applyLegalMove(state, mv)
-                return base + checkSuffix(next)
-            }
-            val sb = StringBuilder()
-            val pLower = mv.piece.lowercaseChar()
-            if (pLower != 'p') {
-                sb.append(pLower.uppercaseChar())
-                val ambig = legal.filter {
-                    it !== mv && it.piece == mv.piece && it.to == mv.to
-                }
-                if (ambig.isNotEmpty()) {
-                    val sameFile = ambig.any { it.from[0] == mv.from[0] }
-                    val sameRank = ambig.any { it.from[1] == mv.from[1] }
-                    when {
-                        !sameFile -> sb.append(mv.from[0])
-                        !sameRank -> sb.append(mv.from[1])
-                        else -> sb.append(mv.from)
-                    }
-                }
-            } else if (mv.capturedPiece != null) {
-                sb.append(mv.from[0])
-            }
-            if (mv.capturedPiece != null) sb.append('x')
-            sb.append(mv.to)
-            if (mv.promotionPiece != null) {
-                sb.append('=').append(mv.promotionPiece.uppercaseChar())
-            }
-            val next = applyLegalMove(state, mv)
-            sb.append(checkSuffix(next))
-            sb.toString()
+            stepUciMove(state, uci)?.san
         } catch (_: Exception) {
             null
         }

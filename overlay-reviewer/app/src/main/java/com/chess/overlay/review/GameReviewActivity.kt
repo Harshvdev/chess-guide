@@ -26,6 +26,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import com.chess.overlay.ChessEngine
+import com.chess.overlay.OpeningBook
 import com.chess.overlay.PreferencesManager
 import com.chess.overlay.R
 import com.chess.overlay.databinding.ActivityGameReviewBinding
@@ -50,6 +51,7 @@ class GameReviewActivity : AppCompatActivity() {
         private const val KEY_SAVED_FLIPPED = "saved_flipped"
         private const val KEY_SAVED_SHOWING_SUMMARY = "saved_showing_summary"
         private const val KEY_SAVED_SHOW_BEST = "saved_show_best"
+        private const val KEY_SAVED_EXPLAIN_EXPANDED = "saved_explain_expanded"
 
         fun launchLatest(context: Context, username: String? = null) {
             val intent = Intent(context, GameReviewActivity::class.java).apply {
@@ -73,8 +75,24 @@ class GameReviewActivity : AppCompatActivity() {
     }
 
     private enum class ReviewMode {
-        NORMAL, RETRY, SHOW_LINE, ANALYSIS
+        NORMAL, BEST_PREVIEW, RETRY, SHOW_LINE, LIVE_BRANCH
     }
+
+    /**
+     * Represents a live explored move played directly on the board (either side),
+     * complete with real-time Stockfish evaluation and classification badge.
+     */
+    private data class LiveMoveNode(
+        val move: AnalyzedMove,
+        val prevOppEpLoss: Double,
+        val isEvaluated: Boolean,
+        val bestMoveCpForMover: Int?,
+        val bestMateForMover: Int?,
+        val afterCpWhite: Int?,
+        val afterMateWhite: Int?,
+        val afterBestUci: String?,
+        val afterPvUci: List<String>
+    )
 
     private lateinit var binding: ActivityGameReviewBinding
     private lateinit var viewModel: GameReviewViewModel
@@ -84,20 +102,24 @@ class GameReviewActivity : AppCompatActivity() {
     private var flipped: Boolean = false
     private var showBestArrowOverride: Boolean = true
     private var showingSummary: Boolean = true
+    private var explainExpanded: Boolean = false
     private var mode: ReviewMode = ReviewMode.NORMAL
     private var isInitialEvalRender: Boolean = true
 
-    // Interactive Retry / Analysis state
+    // Interactive board & live dual-side play state
     private var activeFen: String = ""
     private var selectedSquare: String? = null
     private var legalTargets: List<PgnParser.LegalMove> = emptyList()
-    private val analysisHistory = ArrayDeque<Triple<String, String?, String?>>() // (fen, from, to)
-    private var analysisLastFrom: String? = null
-    private var analysisLastTo: String? = null
-    private var analysisEngine: ChessEngine? = null
-    private var liveAnalysisJob: Job? = null
+    private val liveBranch = ArrayList<LiveMoveNode>()
+    private var liveEngine: ChessEngine? = null
+    private var liveEvalJob: Job? = null
+    private var liveEvalSeq: Long = 0L
+    private val uciRegex = Regex("^[a-h][1-8][a-h][1-8][qrbn]?$")
+
+    // Jobs
     private var analysisJob: Job? = null
     private var showLineJob: Job? = null
+    private var fastForwardJob: Job? = null
     private var showLineFinished: Boolean = false
 
     // Horizontal move strip views with O(1) highlight updates
@@ -127,6 +149,7 @@ class GameReviewActivity : AppCompatActivity() {
             flipped = viewModel.flipped
             showBestArrowOverride = viewModel.showBestArrowOverride
             showingSummary = viewModel.showingSummary
+            explainExpanded = viewModel.explainExpanded
             onReportReady(
                 vmReport,
                 viewModel.boardSnapshots,
@@ -142,6 +165,7 @@ class GameReviewActivity : AppCompatActivity() {
             flipped = savedInstanceState.getBoolean(KEY_SAVED_FLIPPED, false)
             showingSummary = savedInstanceState.getBoolean(KEY_SAVED_SHOWING_SUMMARY, true)
             showBestArrowOverride = savedInstanceState.getBoolean(KEY_SAVED_SHOW_BEST, true)
+            explainExpanded = savedInstanceState.getBoolean(KEY_SAVED_EXPLAIN_EXPANDED, false)
             restoreFromCacheAfterProcessDeath(savedGameId)
             return
         }
@@ -157,6 +181,7 @@ class GameReviewActivity : AppCompatActivity() {
             outState.putBoolean(KEY_SAVED_FLIPPED, flipped)
             outState.putBoolean(KEY_SAVED_SHOWING_SUMMARY, showingSummary)
             outState.putBoolean(KEY_SAVED_SHOW_BEST, showBestArrowOverride)
+            outState.putBoolean(KEY_SAVED_EXPLAIN_EXPANDED, explainExpanded)
         }
     }
 
@@ -173,6 +198,8 @@ class GameReviewActivity : AppCompatActivity() {
                 currentPly = 0
                 showingSummary = true
                 showBestArrowOverride = true
+                explainExpanded = false
+                viewModel.explainExpanded = false
                 val hadTokenOnly = !intent.getStringExtra(EXTRA_PGN_TOKEN).isNullOrBlank() &&
                     !intent.getBooleanExtra(EXTRA_FETCH_LATEST, false)
                 if (hadTokenOnly) {
@@ -237,7 +264,6 @@ class GameReviewActivity : AppCompatActivity() {
         binding.btnSummaryBack.setOnClickListener { finish() }
         binding.btnSummaryAnalysis.setOnClickListener {
             showReviewPage(currentPly)
-            startAnalysisMode()
         }
         binding.btnStartReview.setOnClickListener {
             showReviewPage(0)
@@ -247,94 +273,143 @@ class GameReviewActivity : AppCompatActivity() {
         }
 
         binding.btnBackToSummary.setOnClickListener {
-            exitSpecialModes()
+            cancelTransientJobs()
+            clearLiveBranch()
+            mode = ReviewMode.NORMAL
+            explainExpanded = false
+            viewModel.explainExpanded = false
             showSummaryPage()
         }
         binding.btnFlipBoard.setOnClickListener {
             flipped = !flipped
             viewModel.flipped = flipped
-            updatePlayerStrips(currentBoardForDisplay())
-            renderCurrentState(animateMove = false)
+            when (mode) {
+                ReviewMode.BEST_PREVIEW -> {
+                    activeAnalyzedMove()?.let { renderBestMovePreview(it, animateMove = false) }
+                        ?: renderActiveView(animateMove = false)
+                }
+                ReviewMode.RETRY -> {
+                    startRetryMode()
+                }
+                ReviewMode.SHOW_LINE -> {
+                    showLineJob?.cancel()
+                    showLineJob = null
+                    showLineFinished = false
+                    mode = if (liveBranch.isNotEmpty()) ReviewMode.LIVE_BRANCH else ReviewMode.NORMAL
+                    renderActiveView(animateMove = false)
+                    updateExplainPanel()
+                    updateActionButtonStates()
+                }
+                else -> {
+                    updatePlayerStrips(currentBoardForDisplay())
+                    renderActiveView(animateMove = false)
+                }
+            }
+        }
+        binding.btnReturnToGame.setOnClickListener {
+            returnToGamePosition()
         }
 
         binding.btnPrev.setOnClickListener {
-            if (mode == ReviewMode.ANALYSIS && analysisHistory.size > 1) {
-                undoAnalysisMove()
+            cancelTransientJobs()
+            if (liveBranch.isNotEmpty()) {
+                undoLiveMove()
                 return@setOnClickListener
             }
-            exitSpecialModes()
+            if (mode == ReviewMode.BEST_PREVIEW || mode == ReviewMode.RETRY || mode == ReviewMode.SHOW_LINE) {
+                mode = ReviewMode.NORMAL
+            }
             jumpToPly(currentPly - 1, animate = true)
         }
         binding.btnPrev.setOnLongClickListener {
-            exitSpecialModes()
+            cancelTransientJobs()
+            clearLiveBranch()
+            mode = ReviewMode.NORMAL
             jumpToPly(0, animate = false)
             true
         }
         binding.btnNext.setOnClickListener {
-            exitSpecialModes()
+            cancelTransientJobs()
+            if (liveBranch.isNotEmpty()) {
+                returnToGamePosition()
+                return@setOnClickListener
+            }
+            if (mode == ReviewMode.BEST_PREVIEW || mode == ReviewMode.RETRY || mode == ReviewMode.SHOW_LINE) {
+                mode = ReviewMode.NORMAL
+            }
             jumpToPly(currentPly + 1, animate = true)
         }
         binding.btnNext.setOnLongClickListener {
-            exitSpecialModes()
+            cancelTransientJobs()
+            clearLiveBranch()
+            mode = ReviewMode.NORMAL
             jumpToPly(report?.moves?.size ?: 0, animate = false)
             true
         }
+
+        // Big green Next button: animates rapidly move-by-move to the next key-moment badge!
         binding.btnKeyNext.setOnClickListener {
-            exitSpecialModes()
-            jumpToNextKeyMoment()
+            animateToNextKeyMoment()
         }
 
-        binding.btnRetry.setOnClickListener {
-            if (mode == ReviewMode.RETRY) {
-                exitSpecialModes()
-                renderCurrentState(animateMove = false)
-            } else {
-                startRetryMode()
+        // Exact 3 Chess.com Android options: Explain, Best, Retry
+        binding.btnExplain.setOnClickListener {
+            cancelFastForward()
+            explainExpanded = !explainExpanded
+            viewModel.explainExpanded = explainExpanded
+            if (!explainExpanded && mode == ReviewMode.SHOW_LINE) {
+                showLineJob?.cancel()
+                showLineJob = null
+                showLineFinished = false
+                mode = if (liveBranch.isNotEmpty()) ReviewMode.LIVE_BRANCH else ReviewMode.NORMAL
+                renderActiveView(animateMove = false)
             }
+            updateExplainPanel()
+            updateActionButtonStates()
         }
+
         binding.btnShowLine.setOnClickListener {
+            cancelFastForward()
             if (mode == ReviewMode.SHOW_LINE) {
-                exitSpecialModes()
-                renderCurrentState(animateMove = false)
+                showLineJob?.cancel()
+                showLineJob = null
+                showLineFinished = false
+                mode = if (liveBranch.isNotEmpty()) ReviewMode.LIVE_BRANCH else ReviewMode.NORMAL
+                renderActiveView(animateMove = false)
+                updateExplainPanel()
+                updateActionButtonStates()
             } else {
                 startShowLineMode()
             }
         }
+
         binding.btnBestMove.setOnClickListener {
-            if (mode == ReviewMode.RETRY) return@setOnClickListener
-            if (mode == ReviewMode.ANALYSIS) {
-                showBestArrowOverride = !showBestArrowOverride
-                viewModel.showBestArrowOverride = showBestArrowOverride
-                updateActionButtonStates()
-                if (showBestArrowOverride) {
-                    runLiveAnalysis(activeFen)
-                } else {
-                    val state = safeStateFromFen(activeFen) ?: return@setOnClickListener
-                    binding.reviewBoard.setState(
-                        board = state.board,
-                        flipped = flipped,
-                        lastMoveFrom = analysisLastFrom,
-                        lastMoveTo = analysisLastTo,
-                        checkSquare = PgnParser.findKingInCheckSquare(state.board, state.whiteToMove),
-                        interactiveEnabled = true
-                    )
-                }
+            cancelTransientJobs()
+            val move = activeAnalyzedMove() ?: return@setOnClickListener
+            if (move.bestMoveUci.isNullOrBlank()) {
+                Toast.makeText(this, "Best move already played", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            if (mode == ReviewMode.SHOW_LINE) {
-                exitSpecialModes()
-            }
-            showBestArrowOverride = !showBestArrowOverride
-            viewModel.showBestArrowOverride = showBestArrowOverride
-            updateActionButtonStates()
-            renderCurrentState(animateMove = false)
-        }
-        binding.btnAnalysis.setOnClickListener {
-            if (mode == ReviewMode.ANALYSIS) {
-                exitSpecialModes()
-                renderCurrentState(animateMove = false)
+            if (mode == ReviewMode.BEST_PREVIEW) {
+                mode = if (liveBranch.isNotEmpty()) ReviewMode.LIVE_BRANCH else ReviewMode.NORMAL
+                renderActiveView(animateMove = false)
             } else {
-                startAnalysisMode()
+                mode = ReviewMode.BEST_PREVIEW
+                renderBestMovePreview(move)
+            }
+            updateExplainPanel()
+            updateActionButtonStates()
+        }
+
+        binding.btnRetry.setOnClickListener {
+            cancelTransientJobs()
+            if (mode == ReviewMode.RETRY) {
+                mode = if (liveBranch.isNotEmpty()) ReviewMode.LIVE_BRANCH else ReviewMode.NORMAL
+                renderActiveView(animateMove = false)
+                updateExplainPanel()
+                updateActionButtonStates()
+            } else {
+                startRetryMode()
             }
         }
 
@@ -486,7 +561,6 @@ class GameReviewActivity : AppCompatActivity() {
         viewModel.flipped = flipped
         viewModel.currentPly = currentPly
 
-        // Clean 2-line opening & meta display (never truncated uglily)
         val openingDisplay = formatOpeningDisplay(loaded.eco, loaded.openingName)
         if (openingDisplay.isNotBlank()) {
             binding.tvSummaryOpening.visibility = View.VISIBLE
@@ -500,10 +574,8 @@ class GameReviewActivity : AppCompatActivity() {
         if (loaded.date.isNotBlank()) metaParts.add(loaded.date)
         if (loaded.result.isNotBlank()) metaParts.add(loaded.result)
         binding.tvSummaryMeta.text = metaParts.joinToString(" · ")
-
         binding.tvReviewMeta.text = "Game Review"
 
-        // Players + green winner border (mirrors Chess.com Screenshot 1)
         binding.tvWhiteAccName.text = loaded.whiteName
         binding.tvBlackAccName.text = loaded.blackName
         binding.tvWhiteEloSub.text = "(${loaded.whiteElo})"
@@ -514,7 +586,6 @@ class GameReviewActivity : AppCompatActivity() {
         binding.whiteAvatarFrame.setBackgroundResource(if (whiteWon) R.drawable.bg_avatar_white_win else R.drawable.bg_avatar_white)
         binding.blackAvatarFrame.setBackgroundResource(if (blackWon) R.drawable.bg_avatar_black_win else R.drawable.bg_avatar_black)
 
-        // Clean bold pills matching Screenshots 1–2 (no cluttered % inside pill)
         binding.tvWhiteAccValue.text = String.format(Locale.US, "%.1f", loaded.whiteAccuracy)
         binding.tvBlackAccValue.text = String.format(Locale.US, "%.1f", loaded.blackAccuracy)
         binding.tvWhiteGameRating.text = loaded.whiteEstimatedElo.toString()
@@ -550,10 +621,6 @@ class GameReviewActivity : AppCompatActivity() {
         jumpToPly(ply, animate = false)
     }
 
-    /**
-     * Chess.com Android 3-column Move Breakdown matrix:
-     * [Label (left)]  [White Count (bold colored)]  [26dp Circle Badge]  [Black Count (bold colored)]
-     */
     private fun populateCountsTable(report: GameReviewReport) {
         val container = binding.countsContainer
         container.removeAllViews()
@@ -624,7 +691,6 @@ class GameReviewActivity : AppCompatActivity() {
             rightGroup.addView(wTv)
             rightGroup.addView(badge)
             rightGroup.addView(bTv)
-
             row.addView(nameTv)
             row.addView(rightGroup)
             container.addView(row)
@@ -727,11 +793,6 @@ class GameReviewActivity : AppCompatActivity() {
         }
     }
 
-    /**
-     * Clean borderless Chess.com Android horizontal move strip (Screenshot 4):
-     * muted gray move numbers, colored inline badge + colored text for notable moves,
-     * crisp bordered dark box ONLY on the active move.
-     */
     private fun populateMovesStrip(report: GameReviewReport) {
         val container = binding.movesStripContainer
         container.removeAllViews()
@@ -783,7 +844,9 @@ class GameReviewActivity : AppCompatActivity() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = dp(4) }
                 setOnClickListener {
-                    exitSpecialModes()
+                    cancelTransientJobs()
+                    clearLiveBranch()
+                    mode = ReviewMode.NORMAL
                     jumpToPly(move.ply, animate = true)
                 }
             }
@@ -816,36 +879,124 @@ class GameReviewActivity : AppCompatActivity() {
         lastHighlightedPly = ply
     }
 
-    private fun jumpToPly(ply: Int, animate: Boolean) {
+    // ==================== NAVIGATION & FAST-ANIMATED NEXT ====================
+
+    private fun jumpToPly(
+        ply: Int,
+        animate: Boolean,
+        animateDurationMs: Long = 160L,
+        skipExplain: Boolean = false
+    ) {
         val r = report ?: return
         currentPly = ply.coerceIn(0, r.moves.size)
         viewModel.currentPly = currentPly
+        activeFen = if (currentPly == 0) r.startingFen else r.moves[currentPly - 1].fenAfter
+        selectedSquare = null
+        legalTargets = emptyList()
         updateMoveStripHighlight(currentPly)
+        renderActiveView(animateMove = animate, animateDurationMs = animateDurationMs)
+        if (!skipExplain) {
+            updateExplainPanel()
+        }
         updateActionButtonStates()
-        renderCurrentState(animateMove = animate)
     }
 
-    private fun jumpToNextKeyMoment() {
+    /**
+     * Smoothly steps through every move one by one with fast piece-slide animations
+     * until landing on the next key-moment badge (just like Chess.com Android).
+     */
+    private fun animateToNextKeyMoment() {
         val r = report ?: return
-        val next = r.moves.firstOrNull { it.ply > currentPly && it.isKeyMoment() }
-            ?: r.moves.firstOrNull { it.isKeyMoment() }
-        if (next != null) {
-            jumpToPly(next.ply, animate = true)
-        } else {
-            Toast.makeText(this, "No key moments in this game", Toast.LENGTH_SHORT).show()
+        // If already fast-forwarding, pause at the current intermediate ply
+        if (fastForwardJob?.isActive == true) {
+            fastForwardJob?.cancel()
+            fastForwardJob = null
+            updateExplainPanel()
+            return
         }
+        cancelTransientJobs()
+        if (liveBranch.isNotEmpty()) {
+            clearLiveBranch()
+        }
+        mode = ReviewMode.NORMAL
+
+        val targetMove = r.moves.firstOrNull { it.ply > currentPly && it.isKeyMoment() }
+            ?: r.moves.firstOrNull { it.isKeyMoment() }
+        if (targetMove == null) {
+            Toast.makeText(this, "No key moments in this game", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val targetPly = targetMove.ply
+        if (targetPly <= currentPly) {
+            // Wrapped back to an earlier key moment
+            jumpToPly(targetPly, animate = false)
+            return
+        }
+
+        val distance = targetPly - currentPly
+        if (distance == 1) {
+            jumpToPly(targetPly, animate = true, animateDurationMs = 170L)
+            return
+        }
+
+        val stepDelayMs = when {
+            distance > 18 -> 95L
+            distance > 8 -> 130L
+            else -> 165L
+        }
+        val slideMs = (stepDelayMs - 20L).coerceIn(70L, 150L)
+
+        fastForwardJob = lifecycleScope.launch {
+            while (currentPly < targetPly) {
+                val nextPly = currentPly + 1
+                jumpToPly(
+                    nextPly,
+                    animate = true,
+                    animateDurationMs = slideMs,
+                    skipExplain = nextPly < targetPly
+                )
+                if (currentPly < targetPly) {
+                    delay(stepDelayMs)
+                }
+            }
+            fastForwardJob = null
+            updateExplainPanel()
+        }
+    }
+
+    private fun activeAnalyzedMove(): AnalyzedMove? {
+        if (liveBranch.isNotEmpty()) return liveBranch.last().move
+        return report?.moves?.getOrNull(currentPly - 1)
     }
 
     private fun currentBoardForDisplay(): Map<String, Char> {
-        return if (mode == ReviewMode.ANALYSIS || mode == ReviewMode.RETRY) {
-            safeStateFromFen(activeFen)?.board ?: (boardSnapshots.getOrNull(currentPly) ?: emptyMap())
-        } else {
-            boardSnapshots.getOrNull(currentPly) ?: emptyMap()
-        }
+        return safeStateFromFen(activeFen)?.board ?: (boardSnapshots.getOrNull(currentPly) ?: emptyMap())
     }
 
+    /**
+     * Renders captured pieces with a crisp contrasting pill background matching piece color:
+     * - Black captured pieces (lowercase) -> light white pill (#EAEAE6) + dark bold +N
+     * - White captured pieces (uppercase) -> subtle dark pill (#1C1C1A) + light bold +N
+     */
     private fun renderMaterialIcons(container: LinearLayout, pieces: List<Char>, advantage: Int) {
         container.removeAllViews()
+        if (pieces.isEmpty() && advantage <= 0) {
+            container.background = null
+            return
+        }
+
+        val showingBlackPieces = pieces.firstOrNull()?.isLowerCase() == true
+        if (pieces.isNotEmpty()) {
+            container.setBackgroundResource(
+                if (showingBlackPieces) R.drawable.bg_material_pill_light else R.drawable.bg_material_pill_dark
+            )
+            container.setPadding(dp(6), dp(2), dp(6), dp(2))
+        } else {
+            container.background = null
+            container.setPadding(0, 0, 0, 0)
+        }
+
         val size = dp(15)
         for (p in pieces.take(10)) {
             val res = pieceDrawableRes(p)
@@ -853,19 +1004,17 @@ class GameReviewActivity : AppCompatActivity() {
             val iv = ImageView(this).apply {
                 setImageResource(res)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
-                layoutParams = LinearLayout.LayoutParams(size, size).apply {
-                    marginEnd = if (p == pieces.lastOrNull()) 0 else -dp(3)
-                }
+                layoutParams = LinearLayout.LayoutParams(size, size)
             }
             container.addView(iv)
         }
         if (advantage > 0) {
             val tv = TextView(this).apply {
                 text = "+$advantage"
-                setTextColor(0xFFB8B5B0.toInt())
+                setTextColor(if (showingBlackPieces) 0xFF1A1A1A.toInt() else 0xFFD0D0CC.toInt())
                 textSize = 11f
                 typeface = Typeface.DEFAULT_BOLD
-                setPadding(dp(5), 0, 0, 0)
+                setPadding(if (pieces.isNotEmpty()) dp(4) else 0, 0, 0, 0)
             }
             container.addView(tv)
         }
@@ -894,41 +1043,100 @@ class GameReviewActivity : AppCompatActivity() {
     }
 
     private fun moveHeadlineText(move: AnalyzedMove): String {
-        return when (move.classification) {
-            MoveClassification.BRILLIANT -> "${move.san} is brilliant!"
-            MoveClassification.GREAT -> "${move.san} is a great move"
-            MoveClassification.BOOK -> "${move.san} is a book move"
-            MoveClassification.BEST -> "${move.san} is the best move"
-            MoveClassification.EXCELLENT -> "${move.san} is excellent"
-            MoveClassification.GOOD -> "${move.san} is a good move"
-            MoveClassification.INACCURACY -> "${move.san} is an inaccuracy"
-            MoveClassification.MISTAKE -> "${move.san} is a mistake"
-            MoveClassification.MISS -> "${move.san} is a miss"
-            MoveClassification.BLUNDER -> "${move.san} is a blunder"
+        val suffix = when (move.classification) {
+            MoveClassification.BRILLIANT -> "is brilliant!"
+            MoveClassification.GREAT -> "is a great move"
+            MoveClassification.BOOK -> "is a book move"
+            MoveClassification.BEST -> "is the best move"
+            MoveClassification.EXCELLENT -> "is excellent"
+            MoveClassification.GOOD -> "is a good move"
+            MoveClassification.INACCURACY -> "is an inaccuracy"
+            MoveClassification.MISTAKE -> "is a mistake"
+            MoveClassification.MISS -> "is a miss"
+            MoveClassification.BLUNDER -> "is a blunder"
         }
+        return "${move.san} $suffix"
     }
 
-    private fun renderCurrentState(animateMove: Boolean) {
+    private fun renderActiveView(animateMove: Boolean, animateDurationMs: Long = 160L) {
         val r = report ?: return
         val animateEval = !isInitialEvalRender
         isInitialEvalRender = false
 
-        if (currentPly == 0 && mode == ReviewMode.NORMAL) {
-            val board = boardSnapshots.getOrNull(0) ?: return
+        binding.btnReturnToGame.visibility = if (liveBranch.isNotEmpty()) View.VISIBLE else View.GONE
+
+        if (liveBranch.isNotEmpty()) {
+            val node = liveBranch.last()
+            val move = node.move
+            val board = safeStateFromFen(move.fenAfter)?.board ?: return
+            activeFen = move.fenAfter
             updatePlayerStrips(board)
-            binding.reviewBoard.setState(board = board, flipped = flipped, animateMove = false)
+
+            val checkSq = if (move.isCheckAfter) PgnParser.findKingInCheckSquare(board, !move.isWhite) else null
+            val showArrow = node.isEvaluated && showBestArrowOverride && move.shouldShowBestMoveArrow()
+
+            binding.reviewBoard.setState(
+                board = board,
+                flipped = flipped,
+                lastMoveFrom = move.from,
+                lastMoveTo = move.to,
+                bestMoveFrom = if (showArrow) move.bestFrom else null,
+                bestMoveTo = if (showArrow) move.bestTo else null,
+                classification = if (node.isEvaluated) move.classification else null,
+                checkSquare = checkSq,
+                interactiveEnabled = true,
+                animateMove = animateMove,
+                animateDurationMs = animateDurationMs
+            )
+
+            if (node.isEvaluated) {
+                binding.evalBar.setEval(move.evalAfterCp, move.mateAfter, flipped, animate = animateEval)
+                val cls = move.classification
+                binding.ivCurrentBadge.setImageResource(cls.iconRes)
+                binding.ivCurrentBadge.background = makeCircleBg(cls.badgeColor)
+                binding.ivCurrentBadge.contentDescription = cls.displayName
+                binding.tvCurrentMoveLabel.text = moveHeadlineText(move)
+                val sideTag = if (move.isWhite) "White" else "Black"
+                binding.tvCurrentSubLabel.text = if (showArrow && move.bestMoveSan != null) {
+                    "$sideTag · Best: ${move.bestMoveSan}"
+                } else {
+                    "$sideTag · Tap to play"
+                }
+                binding.tvCurrentEval.text = EvalFormatter.formatSigned(move.evalAfterCp, move.mateAfter)
+            } else {
+                binding.ivCurrentBadge.setImageResource(R.drawable.ic_nav_explain)
+                binding.ivCurrentBadge.background = makeCircleBg(0xFF3D3B38.toInt())
+                binding.ivCurrentBadge.contentDescription = "Evaluating move"
+                binding.tvCurrentMoveLabel.text = "${move.san} · Evaluating…"
+                binding.tvCurrentSubLabel.text = if (move.isWhite) "White · Checking" else "Black · Checking"
+                binding.tvCurrentEval.text = "…"
+            }
+            return
+        }
+
+        if (currentPly == 0) {
+            val board = boardSnapshots.getOrNull(0) ?: return
+            activeFen = r.startingFen
+            updatePlayerStrips(board)
+            binding.reviewBoard.setState(
+                board = board,
+                flipped = flipped,
+                interactiveEnabled = true,
+                animateMove = false
+            )
             binding.evalBar.setEval(0, null, flipped, animate = animateEval)
             binding.ivCurrentBadge.setImageResource(R.drawable.ic_cls_good)
             binding.ivCurrentBadge.background = makeCircleBg(0xFF3D3B38.toInt())
             binding.ivCurrentBadge.contentDescription = "Starting position"
             binding.tvCurrentMoveLabel.text = "Starting position"
-            binding.tvCurrentSubLabel.text = "${r.moves.size} plies · tap Next for key moves"
+            binding.tvCurrentSubLabel.text = "Tap any piece to explore or tap Next"
             binding.tvCurrentEval.text = EvalFormatter.formatSigned(0, null)
             return
         }
 
-        val move = r.moves.getOrNull((currentPly - 1).coerceAtLeast(0)) ?: return
+        val move = r.moves.getOrNull(currentPly - 1) ?: return
         val board = boardSnapshots.getOrNull(currentPly) ?: return
+        activeFen = move.fenAfter
         updatePlayerStrips(board)
 
         val checkSq = if (move.isCheckAfter) PgnParser.findKingInCheckSquare(board, !move.isWhite) else null
@@ -943,7 +1151,9 @@ class GameReviewActivity : AppCompatActivity() {
             bestMoveTo = if (shouldShowArrow) move.bestTo else null,
             classification = move.classification,
             checkSquare = checkSq,
-            animateMove = animateMove
+            interactiveEnabled = true,
+            animateMove = animateMove,
+            animateDurationMs = animateDurationMs
         )
         binding.evalBar.setEval(
             move.evalAfterCp,
@@ -969,27 +1179,88 @@ class GameReviewActivity : AppCompatActivity() {
         binding.tvCurrentEval.text = EvalFormatter.formatSigned(move.evalAfterCp, move.mateAfter)
     }
 
-    // ==================== SPECIAL MODES: RETRY / SHOW / ANALYSIS ====================
+    // ==================== EXPLAIN / BEST / RETRY ====================
+
+    private fun updateExplainPanel() {
+        val move = activeAnalyzedMove()
+        if (!explainExpanded || move == null) {
+            binding.explainPanel.visibility = View.GONE
+            return
+        }
+        binding.explainPanel.visibility = View.VISIBLE
+        val isUnevaluatedLive = liveBranch.isNotEmpty() && !liveBranch.last().isEvaluated
+        if (isUnevaluatedLive) {
+            binding.tvExplainText.text = "Stockfish is evaluating ${move.san}…"
+            binding.btnShowLine.visibility = View.GONE
+            return
+        }
+        val opening = report?.openingName.orEmpty()
+        binding.tvExplainText.text = when (mode) {
+            ReviewMode.BEST_PREVIEW -> MoveExplainer.explainBestMove(move)
+            ReviewMode.RETRY -> "Find the strongest move for ${if (move.isWhite) "White" else "Black"}. Tap a piece on the board to try."
+            ReviewMode.SHOW_LINE -> if (showLineFinished) "Continuation complete. Tap Hide to return." else "Playing engine continuation line…"
+            else -> MoveExplainer.explainPlayedMove(move, opening)
+        }
+        val hasPv = move.pvUci.isNotEmpty()
+        binding.btnShowLine.visibility = if (hasPv && mode != ReviewMode.RETRY) View.VISIBLE else View.GONE
+        binding.ivShowIcon.setImageResource(
+            if (mode == ReviewMode.SHOW_LINE && !showLineFinished) R.drawable.ic_nav_pause else R.drawable.ic_nav_play
+        )
+        binding.tvShowLabel.text = if (mode == ReviewMode.SHOW_LINE) "Hide" else "Show"
+    }
+
+    private fun renderBestMovePreview(move: AnalyzedMove, animateMove: Boolean = true) {
+        val bestUci = move.bestMoveUci ?: return
+        val applied = PgnParser.applyUciMove(move.fenBefore, bestUci) ?: return
+        val nextState = safeStateFromFen(applied.first) ?: return
+        val bf = bestUci.substring(0, 2)
+        val bt = bestUci.substring(2, 4)
+        val bestSan = move.bestMoveSan ?: PgnParser.uciToSan(move.fenBefore, bestUci) ?: bestUci
+
+        updatePlayerStrips(applied.second)
+        binding.reviewBoard.setState(
+            board = applied.second,
+            flipped = flipped,
+            lastMoveFrom = bf,
+            lastMoveTo = bt,
+            bestMoveFrom = bf,
+            bestMoveTo = bt,
+            classification = MoveClassification.BEST,
+            checkSquare = PgnParser.findKingInCheckSquare(applied.second, nextState.whiteToMove),
+            interactiveEnabled = false,
+            animateMove = animateMove
+        )
+        binding.evalBar.setEval(move.evalBeforeCp, move.mateBefore, flipped, animate = true)
+        binding.ivCurrentBadge.setImageResource(MoveClassification.BEST.iconRes)
+        binding.ivCurrentBadge.background = makeCircleBg(MoveClassification.BEST.badgeColor)
+        binding.ivCurrentBadge.contentDescription = "Best move"
+        binding.tvCurrentMoveLabel.text = "$bestSan was best"
+        binding.tvCurrentSubLabel.text = "Tap Best again to return to ${move.san}"
+        binding.tvCurrentEval.text = EvalFormatter.formatSigned(move.evalBeforeCp, move.mateBefore)
+    }
 
     private fun startRetryMode() {
-        val r = report ?: return
-        val move = r.moves.getOrNull(currentPly - 1) ?: return
-        if (!move.classification.isRetryable() || move.bestMoveUci.isNullOrBlank()) {
-            Toast.makeText(this, "Retry is available on Mistakes, Misses, and Blunders", Toast.LENGTH_SHORT).show()
+        val move = activeAnalyzedMove() ?: return
+        if (move.bestMoveUci.isNullOrBlank()) {
+            Toast.makeText(this, "No alternative move to retry here", Toast.LENGTH_SHORT).show()
             return
         }
         val state = safeStateFromFen(move.fenBefore) ?: run {
             Toast.makeText(this, "Position unavailable for retry", Toast.LENGTH_SHORT).show()
             return
         }
-        exitSpecialModes()
         mode = ReviewMode.RETRY
         activeFen = move.fenBefore
         selectedSquare = null
         legalTargets = emptyList()
 
-        // Preserve opponent's previous move highlight for clear tactical context
-        val prevMove = r.moves.getOrNull(currentPly - 2)
+        // Keep opponent's previous move highlighted for tactical context
+        val prevMove = when {
+            liveBranch.size >= 2 -> liveBranch[liveBranch.size - 2].move
+            liveBranch.size == 1 -> report?.moves?.getOrNull(currentPly - 1)
+            else -> report?.moves?.getOrNull(currentPly - 2)
+        }
+
         updatePlayerStrips(state.board)
         binding.reviewBoard.setState(
             board = state.board,
@@ -999,38 +1270,45 @@ class GameReviewActivity : AppCompatActivity() {
             interactiveEnabled = true,
             checkSquare = PgnParser.findKingInCheckSquare(state.board, move.isWhite)
         )
+        binding.evalBar.setEval(move.evalBeforeCp, move.mateBefore, flipped, animate = true)
         binding.ivCurrentBadge.setImageResource(R.drawable.ic_nav_retry)
         binding.ivCurrentBadge.background = makeCircleBg(0xFF81B64C.toInt())
         binding.ivCurrentBadge.contentDescription = "Retry mode"
         binding.tvCurrentMoveLabel.text = "Find the best move"
-        binding.tvCurrentSubLabel.text = if (move.isWhite) "White to move" else "Black to move"
+        binding.tvCurrentSubLabel.text = if (move.isWhite) "White to move · tap a piece" else "Black to move · tap a piece"
+        binding.tvCurrentEval.text = EvalFormatter.formatSigned(move.evalBeforeCp, move.mateBefore)
+        updateExplainPanel()
         updateActionButtonStates()
     }
 
     private fun startShowLineMode() {
-        val r = report ?: return
-        val move = r.moves.getOrNull(currentPly - 1) ?: return
+        val move = activeAnalyzedMove() ?: return
         val pv = move.pvUci
         if (pv.isEmpty()) {
             Toast.makeText(this, "No continuation line available", Toast.LENGTH_SHORT).show()
             return
         }
-        exitSpecialModes()
+        showLineJob?.cancel()
         mode = ReviewMode.SHOW_LINE
         showLineFinished = false
+        updateExplainPanel()
         updateActionButtonStates()
 
         showLineJob = lifecycleScope.launch {
-            var fen = move.fenBefore
+            var state = safeStateFromFen(move.fenBefore) ?: run {
+                mode = if (liveBranch.isNotEmpty()) ReviewMode.LIVE_BRANCH else ReviewMode.NORMAL
+                updateExplainPanel()
+                updateActionButtonStates()
+                return@launch
+            }
             val playedSan = mutableListOf<String>()
             for ((idx, uci) in pv.withIndex()) {
-                val san = PgnParser.uciToSan(fen, uci) ?: break
-                val applied = PgnParser.applyUciMove(fen, uci) ?: break
-                val nextState = safeStateFromFen(applied.first) ?: break
-                playedSan.add(san)
+                val step = PgnParser.stepUciMove(state, uci) ?: break
+                val nextState = step.nextState
+                playedSan.add(step.san)
                 val from = uci.substring(0, 2)
                 val to = uci.substring(2, 4)
-                val board = applied.second
+                val board = nextState.board
 
                 updatePlayerStrips(board)
                 binding.reviewBoard.setState(
@@ -1039,77 +1317,28 @@ class GameReviewActivity : AppCompatActivity() {
                     lastMoveFrom = from,
                     lastMoveTo = to,
                     checkSquare = PgnParser.findKingInCheckSquare(board, nextState.whiteToMove),
+                    interactiveEnabled = false,
                     animateMove = idx > 0
                 )
                 binding.tvCurrentMoveLabel.text = "Engine Line (${idx + 1}/${pv.size})"
                 binding.tvCurrentSubLabel.text = playedSan.joinToString(" ")
-                fen = applied.first
-                delay(900L)
+                state = nextState
+                delay(850L)
             }
             showLineFinished = true
             binding.tvCurrentMoveLabel.text = "Engine Line Complete"
+            updateExplainPanel()
             updateActionButtonStates()
         }
     }
 
-    private fun startAnalysisMode() {
-        val r = report ?: return
-        val fen = if (currentPly == 0) r.startingFen else r.moves.getOrNull(currentPly - 1)?.fenAfter ?: return
-        val state = safeStateFromFen(fen) ?: run {
-            Toast.makeText(this, "Position unavailable for analysis", Toast.LENGTH_SHORT).show()
-            return
-        }
-        exitSpecialModes()
-        mode = ReviewMode.ANALYSIS
-        activeFen = fen
-        selectedSquare = null
-        legalTargets = emptyList()
-        analysisLastFrom = r.moves.getOrNull(currentPly - 1)?.from
-        analysisLastTo = r.moves.getOrNull(currentPly - 1)?.to
-        analysisHistory.clear()
-        analysisHistory.addLast(Triple(activeFen, analysisLastFrom, analysisLastTo))
-
-        updatePlayerStrips(state.board)
-        binding.reviewBoard.setState(
-            board = state.board,
-            flipped = flipped,
-            lastMoveFrom = analysisLastFrom,
-            lastMoveTo = analysisLastTo,
-            checkSquare = PgnParser.findKingInCheckSquare(state.board, state.whiteToMove),
-            interactiveEnabled = true
-        )
-        binding.tvCurrentMoveLabel.text = "Free Analysis"
-        binding.tvCurrentSubLabel.text = "Tap a piece to explore moves"
-        updateActionButtonStates()
-        runLiveAnalysis(activeFen)
-    }
-
-    private fun undoAnalysisMove() {
-        if (analysisHistory.size <= 1) return
-        analysisHistory.removeLast()
-        val prev = analysisHistory.last()
-        activeFen = prev.first
-        analysisLastFrom = prev.second
-        analysisLastTo = prev.third
-        selectedSquare = null
-        legalTargets = emptyList()
-        val state = safeStateFromFen(activeFen) ?: return
-        updatePlayerStrips(state.board)
-        binding.reviewBoard.setState(
-            board = state.board,
-            flipped = flipped,
-            lastMoveFrom = analysisLastFrom,
-            lastMoveTo = analysisLastTo,
-            checkSquare = PgnParser.findKingInCheckSquare(state.board, state.whiteToMove),
-            interactiveEnabled = true
-        )
-        binding.tvCurrentMoveLabel.text = "Free Analysis"
-        binding.tvCurrentSubLabel.text = "Analyzing..."
-        runLiveAnalysis(activeFen)
-    }
+    // ==================== FREE DUAL-SIDE PLAY + REAL-TIME BADGES ====================
 
     private fun handleBoardSquareTap(square: String) {
-        if (mode != ReviewMode.RETRY && mode != ReviewMode.ANALYSIS) return
+        cancelFastForward()
+        if (mode == ReviewMode.SHOW_LINE || mode == ReviewMode.BEST_PREVIEW) {
+            return
+        }
         val state = safeStateFromFen(activeFen) ?: return
 
         val matches = legalTargets.filter { it.to == square }
@@ -1154,131 +1383,559 @@ class GameReviewActivity : AppCompatActivity() {
                 legalTargets = emptyList()
                 binding.reviewBoard.setInteractiveSelection(null, emptySet())
             }
+            .setOnCancelListener {
+                selectedSquare = null
+                legalTargets = emptyList()
+                binding.reviewBoard.setInteractiveSelection(null, emptySet())
+            }
             .show()
     }
 
     private fun executeUserBoardMove(match: PgnParser.LegalMove) {
         val uci = match.uci
-        if (mode == ReviewMode.RETRY) {
-            val targetMove = report?.moves?.getOrNull(currentPly - 1) ?: return
-            val expectedUci = targetMove.bestMoveUci.orEmpty()
-            val isCorrect = if (expectedUci.length == 5) {
+        selectedSquare = null
+        legalTargets = emptyList()
+
+        val wasRetry = mode == ReviewMode.RETRY
+        val retryingLiveNode = wasRetry && liveBranch.isNotEmpty()
+        val retryTargetMove = if (wasRetry) activeAnalyzedMove() else null
+
+        // Retry mode checks against the position's best move, AND still badges wrong tries in real time!
+        if (wasRetry && retryTargetMove != null) {
+            val expectedUci = retryTargetMove.bestMoveUci.orEmpty()
+            val isExactBest = if (expectedUci.length == 5) {
                 expectedUci.equals(uci, ignoreCase = true)
             } else {
                 expectedUci.equals(uci, ignoreCase = true) ||
-                    (targetMove.bestFrom == match.from && targetMove.bestTo == match.to)
+                    (retryTargetMove.bestFrom == match.from && retryTargetMove.bestTo == match.to)
             }
-            val applied = PgnParser.applyUciMove(activeFen, uci) ?: return
-            val board = applied.second
-            if (isCorrect) {
-                val san = targetMove.bestMoveSan ?: PgnParser.uciToSan(activeFen, uci) ?: uci
-                val checkSq = PgnParser.findKingInCheckSquare(board, !targetMove.isWhite)
-                updatePlayerStrips(board)
-                binding.reviewBoard.setState(
-                    board = board,
-                    flipped = flipped,
-                    lastMoveFrom = match.from,
-                    lastMoveTo = match.to,
+            if (isExactBest) {
+                val fenBefore = activeFen
+                val applied = PgnParser.applyUciMove(fenBefore, uci) ?: return
+                val fenAfter = applied.first
+                val board = applied.second
+                val stateAfter = safeStateFromFen(fenAfter) ?: return
+                val san = retryTargetMove.bestMoveSan ?: PgnParser.uciToSan(fenBefore, uci) ?: uci
+                val isCheckAfter = PgnParser.findKingInCheckSquare(board, stateAfter.whiteToMove) != null
+                val isMateAfter = isCheckAfter && PgnParser.generateLegalMoves(stateAfter).isEmpty()
+                val evalAfterCpFixed = if (isMateAfter) {
+                    if (retryTargetMove.isWhite) 3000 else -3000
+                } else {
+                    retryTargetMove.evalBeforeCp
+                }
+                val mateAfterFixed = when {
+                    isMateAfter -> 0
+                    retryTargetMove.mateBefore == null -> null
+                    retryTargetMove.mateBefore > 0 -> (retryTargetMove.mateBefore - 1).coerceAtLeast(1)
+                    retryTargetMove.mateBefore < 0 -> (retryTargetMove.mateBefore + 1).coerceAtMost(-1)
+                    else -> 0
+                }
+
+                if (retryingLiveNode) {
+                    liveBranch.removeAt(liveBranch.lastIndex)
+                }
+                val priorNode = liveBranch.lastOrNull()
+                val priorGameMove = when {
+                    priorNode != null -> null
+                    retryingLiveNode -> report?.moves?.getOrNull(currentPly - 1)
+                    else -> report?.moves?.getOrNull(currentPly - 2)
+                }
+                val prevOppEpLoss = priorNode?.let {
+                    (it.move.expectedPointsBefore - it.move.expectedPointsAfter).coerceAtLeast(0.0)
+                } ?: priorGameMove?.let {
+                    (it.expectedPointsBefore - it.expectedPointsAfter).coerceAtLeast(0.0)
+                } ?: 0.0
+
+                val bestNodeMove = AnalyzedMove(
+                    ply = retryTargetMove.ply,
+                    moveNumber = retryTargetMove.moveNumber,
+                    isWhite = retryTargetMove.isWhite,
+                    san = san,
+                    uci = uci,
+                    from = match.from,
+                    to = match.to,
+                    piece = match.piece,
+                    bestMoveUci = retryTargetMove.bestMoveUci,
+                    bestMoveSan = san,
+                    bestFrom = match.from,
+                    bestTo = match.to,
+                    pvUci = retryTargetMove.pvUci,
                     classification = MoveClassification.BEST,
-                    checkSquare = checkSq,
-                    interactiveEnabled = false,
-                    animateMove = true
+                    evalBeforeCp = retryTargetMove.evalBeforeCp,
+                    mateBefore = retryTargetMove.mateBefore,
+                    evalAfterCp = evalAfterCpFixed,
+                    mateAfter = mateAfterFixed,
+                    expectedPointsBefore = retryTargetMove.expectedPointsBefore,
+                    expectedPointsAfter = if (isMateAfter) 1.0 else retryTargetMove.expectedPointsBefore,
+                    accuracy = 100.0,
+                    isCheckAfter = isCheckAfter,
+                    fenBefore = fenBefore,
+                    fenAfter = fenAfter
                 )
-                binding.evalBar.setEval(targetMove.evalBeforeCp, targetMove.mateBefore, flipped, animate = true)
-                binding.tvCurrentEval.text = EvalFormatter.formatSigned(targetMove.evalBeforeCp, targetMove.mateBefore)
-                binding.ivCurrentBadge.setImageResource(MoveClassification.BEST.iconRes)
-                binding.ivCurrentBadge.background = makeCircleBg(MoveClassification.BEST.badgeColor)
-                binding.ivCurrentBadge.contentDescription = "Correct move"
+                liveBranch.add(
+                    LiveMoveNode(
+                        move = bestNodeMove,
+                        prevOppEpLoss = prevOppEpLoss,
+                        isEvaluated = true,
+                        bestMoveCpForMover = if (retryTargetMove.isWhite) retryTargetMove.evalBeforeCp else retryTargetMove.evalBeforeCp?.let { -it },
+                        bestMateForMover = if (retryTargetMove.isWhite) retryTargetMove.mateBefore else retryTargetMove.mateBefore?.let { -it },
+                        afterCpWhite = evalAfterCpFixed,
+                        afterMateWhite = mateAfterFixed,
+                        afterBestUci = retryTargetMove.pvUci.getOrNull(1),
+                        afterPvUci = if (retryTargetMove.pvUci.size > 1) retryTargetMove.pvUci.drop(1) else emptyList()
+                    )
+                )
+                mode = ReviewMode.LIVE_BRANCH
+                activeFen = fenAfter
+                renderActiveView(animateMove = true)
                 binding.tvCurrentMoveLabel.text = "Correct! $san is best"
-                binding.tvCurrentSubLabel.text = "Tap Next for the next key moment"
-                mode = ReviewMode.NORMAL
+                binding.tvCurrentSubLabel.text = "Tap any piece to continue"
+                updateExplainPanel()
                 updateActionButtonStates()
-            } else {
-                Toast.makeText(this, "Not the best move — try again!", Toast.LENGTH_SHORT).show()
-                selectedSquare = null
-                legalTargets = emptyList()
-                binding.reviewBoard.setInteractiveSelection(null, emptySet())
+                return
             }
-            return
+            // Wrong attempt: replace retried live node (if any) so it branches from fenBefore, not on top of the blunder
+            if (retryingLiveNode) {
+                liveBranch.removeAt(liveBranch.lastIndex)
+            }
         }
 
-        // Free Analysis mode
-        val san = PgnParser.uciToSan(activeFen, uci) ?: uci
-        val applied = PgnParser.applyUciMove(activeFen, uci) ?: return
-        val nextState = safeStateFromFen(applied.first) ?: return
-        activeFen = applied.first
-        analysisLastFrom = match.from
-        analysisLastTo = match.to
-        analysisHistory.addLast(Triple(activeFen, analysisLastFrom, analysisLastTo))
-        selectedSquare = null
-        legalTargets = emptyList()
-        updatePlayerStrips(applied.second)
-        binding.reviewBoard.setState(
-            board = applied.second,
-            flipped = flipped,
-            lastMoveFrom = analysisLastFrom,
-            lastMoveTo = analysisLastTo,
-            checkSquare = PgnParser.findKingInCheckSquare(applied.second, nextState.whiteToMove),
-            interactiveEnabled = true,
-            animateMove = true
-        )
-        binding.tvCurrentMoveLabel.text = "Analysis · $san"
-        binding.tvCurrentSubLabel.text = "Analyzing..."
-        runLiveAnalysis(activeFen)
-    }
-
-    private fun runLiveAnalysis(fen: String) {
-        liveAnalysisJob?.cancel()
-        liveAnalysisJob = lifecycleScope.launch {
-            val engine = analysisEngine ?: ChessEngine(applicationContext).also { analysisEngine = it }
-            val ready = engine.startEngine()
-            if (!ready || mode != ReviewMode.ANALYSIS) return@launch
-            val res = engine.analyzePositionMultiPv(fen, movetimeMs = 550, multiPv = 1) ?: return@launch
-            if (mode != ReviewMode.ANALYSIS || activeFen != fen) return@launch
-
-            val state = safeStateFromFen(fen) ?: return@launch
-            val line = res.lines.firstOrNull()
-            val isWhiteTurn = state.whiteToMove
-            val cpWhite = if (isWhiteTurn) line?.scoreCp else line?.scoreCp?.let { -it }
-            val mateWhite = if (isWhiteTurn) line?.mateIn else line?.mateIn?.let { -it }
-            val bestUci = res.bestMoveUci ?: line?.moveUci
-            val bestSan = bestUci?.let { PgnParser.uciToSan(fen, it) }
-            val bf = if (showBestArrowOverride) bestUci?.takeIf { it.length >= 4 }?.substring(0, 2) else null
-            val bt = if (showBestArrowOverride) bestUci?.takeIf { it.length >= 4 }?.substring(2, 4) else null
-
-            binding.reviewBoard.setState(
-                board = state.board,
-                flipped = flipped,
-                lastMoveFrom = analysisLastFrom,
-                lastMoveTo = analysisLastTo,
-                bestMoveFrom = bf,
-                bestMoveTo = bt,
-                checkSquare = PgnParser.findKingInCheckSquare(state.board, isWhiteTurn),
-                interactiveEnabled = true
-            )
-            binding.evalBar.setEval(cpWhite, mateWhite, flipped, animate = true)
-            binding.tvCurrentEval.text = EvalFormatter.formatSigned(cpWhite, mateWhite)
-            binding.tvCurrentSubLabel.text = if (bestSan != null) "Best: $bestSan" else "Live Stockfish"
-        }
-    }
-
-    private fun exitSpecialModes() {
+        // Cancel any ongoing show-line/best preview and play the move live for whichever side's turn it is
         showLineJob?.cancel()
         showLineJob = null
         showLineFinished = false
-        liveAnalysisJob?.cancel()
-        liveAnalysisJob = null
-        if (mode == ReviewMode.ANALYSIS) {
-            analysisEngine?.stopEngine()
-            analysisEngine = null
-            analysisHistory.clear()
+
+        val fenBefore = activeFen
+        val stateBefore = safeStateFromFen(fenBefore) ?: return
+        val san = PgnParser.uciToSan(fenBefore, uci) ?: uci
+        val applied = PgnParser.applyUciMove(fenBefore, uci) ?: return
+        val fenAfter = applied.first
+        val boardAfter = applied.second
+        val stateAfter = safeStateFromFen(fenAfter) ?: return
+        val isCheckAfter = PgnParser.findKingInCheckSquare(boardAfter, stateAfter.whiteToMove) != null
+        val isCheckmateAfter = isCheckAfter && PgnParser.generateLegalMoves(stateAfter).isEmpty()
+
+        val prevNode = liveBranch.lastOrNull()
+        val prevGameMove = when {
+            prevNode != null -> null
+            wasRetry && !retryingLiveNode -> report?.moves?.getOrNull(currentPly - 2)
+            else -> report?.moves?.getOrNull(currentPly - 1)
         }
-        analysisLastFrom = null
-        analysisLastTo = null
+        val nextPlyNum = when {
+            wasRetry && !retryingLiveNode -> retryTargetMove?.ply ?: currentPly
+            prevNode != null -> prevNode.move.ply + 1
+            else -> currentPly + 1
+        }
+        val prevOppEpLoss = prevNode?.let {
+            (it.move.expectedPointsBefore - it.move.expectedPointsAfter).coerceAtLeast(0.0)
+        } ?: prevGameMove?.let {
+            (it.expectedPointsBefore - it.expectedPointsAfter).coerceAtLeast(0.0)
+        } ?: 0.0
+
+        val placeholderMove = AnalyzedMove(
+            ply = nextPlyNum,
+            moveNumber = stateBefore.fullmoveNumber,
+            isWhite = stateBefore.whiteToMove,
+            san = san,
+            uci = uci,
+            from = match.from,
+            to = match.to,
+            piece = match.piece,
+            bestMoveUci = null,
+            bestMoveSan = null,
+            bestFrom = null,
+            bestTo = null,
+            pvUci = emptyList(),
+            classification = MoveClassification.GOOD,
+            evalBeforeCp = null,
+            mateBefore = null,
+            evalAfterCp = null,
+            mateAfter = null,
+            expectedPointsBefore = 0.5,
+            expectedPointsAfter = 0.5,
+            accuracy = 100.0,
+            isCheckAfter = isCheckAfter,
+            fenBefore = fenBefore,
+            fenAfter = fenAfter
+        )
+
+        val newNode = LiveMoveNode(
+            move = placeholderMove,
+            prevOppEpLoss = prevOppEpLoss,
+            isEvaluated = false,
+            bestMoveCpForMover = null,
+            bestMateForMover = null,
+            afterCpWhite = null,
+            afterMateWhite = null,
+            afterBestUci = null,
+            afterPvUci = emptyList()
+        )
+        liveBranch.add(newNode)
+        mode = ReviewMode.LIVE_BRANCH
+        activeFen = fenAfter
+
+        renderActiveView(animateMove = true)
+        updateExplainPanel()
+        updateActionButtonStates()
+
+        val seq = ++liveEvalSeq
+        val parsedMove = ParsedMove(
+            ply = nextPlyNum,
+            moveNumber = stateBefore.fullmoveNumber,
+            isWhite = stateBefore.whiteToMove,
+            san = san,
+            uci = uci,
+            from = match.from,
+            to = match.to,
+            piece = match.piece,
+            capturedPiece = match.capturedPiece,
+            promotionPiece = match.promotionPiece,
+            isCastling = match.isCastling,
+            isCheckmateAfter = isCheckmateAfter,
+            fenBefore = fenBefore,
+            fenAfter = fenAfter,
+            boardBefore = stateBefore.board,
+            boardAfter = boardAfter
+        )
+
+        // Reuse cached pre-move eval strictly when the FEN matches (handles both normal branching and Retry wrong tries!)
+        val usePrevNodeAfter = prevNode != null && prevNode.move.fenAfter == fenBefore
+        val cachedForFen = if (usePrevNodeAfter) null else report?.moves?.firstOrNull { it.fenBefore == fenBefore }
+        val cachedBeforeCpWhite = if (usePrevNodeAfter) prevNode?.afterCpWhite else cachedForFen?.evalBeforeCp
+        val cachedBeforeMateWhite = if (usePrevNodeAfter) prevNode?.afterMateWhite else cachedForFen?.mateBefore
+        val cachedBeforeBestUci = if (usePrevNodeAfter) prevNode?.afterBestUci else cachedForFen?.bestMoveUci
+        val cachedBeforePv = if (usePrevNodeAfter) prevNode?.afterPvUci.orEmpty() else cachedForFen?.pvUci.orEmpty()
+
+        evaluateLiveMoveAsync(
+            seq = seq,
+            nodeIndex = liveBranch.lastIndex,
+            parsedMove = parsedMove,
+            isCheckAfter = isCheckAfter,
+            prevOppEpLoss = prevOppEpLoss,
+            cachedBeforeCpWhite = cachedBeforeCpWhite,
+            cachedBeforeMateWhite = cachedBeforeMateWhite,
+            cachedBeforeBestUci = cachedBeforeBestUci,
+            cachedBeforePv = cachedBeforePv
+        )
+    }
+
+    private fun cancelActiveLiveEval() {
+        if (liveEvalJob?.isActive == true) {
+            liveEngine?.requestStopSearch()
+            liveEvalJob?.cancel()
+        }
+        liveEvalJob = null
+    }
+
+    private fun evaluateLiveMoveAsync(
+        seq: Long,
+        nodeIndex: Int,
+        parsedMove: ParsedMove,
+        isCheckAfter: Boolean,
+        prevOppEpLoss: Double,
+        cachedBeforeCpWhite: Int?,
+        cachedBeforeMateWhite: Int?,
+        cachedBeforeBestUci: String?,
+        cachedBeforePv: List<String>
+    ) {
+        cancelActiveLiveEval()
+        liveEvalJob = lifecycleScope.launch {
+            val r = report ?: return@launch
+            val rating = if (parsedMove.isWhite) r.whiteElo else r.blackElo
+            val engine = liveEngine ?: ChessEngine(applicationContext).also { liveEngine = it }
+            if (!engine.startEngine()) {
+                if (seq == liveEvalSeq && nodeIndex == liveBranch.lastIndex && !isFinishing && !isDestroyed && mode == ReviewMode.LIVE_BRANCH && !showingSummary) {
+                    binding.tvCurrentMoveLabel.text = parsedMove.san
+                    binding.tvCurrentSubLabel.text = "Engine unavailable"
+                    binding.tvCurrentEval.text = "—"
+                }
+                return@launch
+            }
+            if (seq != liveEvalSeq) return@launch
+
+            // 1. Pre-move evaluation (run only if we don't already have the prior position's best move)
+            val beforeCpForMover: Int?
+            val beforeMateForMover: Int?
+            val beforeBestUci: String?
+            var beforeSecondEp: Double?
+            val beforePv: List<String>
+
+            if (cachedBeforeBestUci != null && (cachedBeforeCpWhite != null || cachedBeforeMateWhite != null)) {
+                beforeCpForMover = if (parsedMove.isWhite) cachedBeforeCpWhite else cachedBeforeCpWhite?.let { -it }
+                beforeMateForMover = if (parsedMove.isWhite) cachedBeforeMateWhite else cachedBeforeMateWhite?.let { -it }
+                beforeBestUci = cachedBeforeBestUci
+                beforeSecondEp = null
+                beforePv = cachedBeforePv
+            } else {
+                val resBefore = engine.analyzePositionMultiPv(parsedMove.fenBefore, movetimeMs = 280, multiPv = 2)
+                if (seq != liveEvalSeq || resBefore == null) return@launch
+                val l1 = resBefore.lines.firstOrNull()
+                val l2 = resBefore.lines.getOrNull(1)
+                beforeCpForMover = l1?.scoreCp
+                beforeMateForMover = l1?.mateIn
+                beforeBestUci = resBefore.bestMoveUci ?: l1?.moveUci
+                beforeSecondEp = l2?.let { MoveClassifier.expectedPoints(it.scoreCp, it.mateIn, rating) }
+                beforePv = l1?.pvMoves?.take(8) ?: listOfNotNull(beforeBestUci)
+            }
+
+            // 2. Post-move evaluation (also cached on the node so the opponent's reply only needs 1 search!)
+            val afterCpForMover: Int?
+            val afterMateForMover: Int?
+            val afterBestUci: String?
+            val afterPv: List<String>
+
+            if (parsedMove.isCheckmateAfter) {
+                afterCpForMover = 3000
+                afterMateForMover = 0
+                afterBestUci = null
+                afterPv = emptyList()
+            } else {
+                val resAfter = engine.analyzePositionMultiPv(parsedMove.fenAfter, movetimeMs = 300, multiPv = 1)
+                if (seq != liveEvalSeq || resAfter == null) return@launch
+                val a1 = resAfter.lines.firstOrNull()
+                afterCpForMover = a1?.scoreCp?.let { -it }
+                afterMateForMover = a1?.mateIn?.let { -it }
+                afterBestUci = resAfter.bestMoveUci ?: a1?.moveUci
+                afterPv = a1?.pvMoves?.take(8) ?: listOfNotNull(afterBestUci)
+            }
+
+            val epBefore = MoveClassifier.expectedPoints(beforeCpForMover, beforeMateForMover, rating)
+            val epAfter = if (parsedMove.isCheckmateAfter) 1.0 else MoveClassifier.expectedPoints(afterCpForMover, afterMateForMover, rating)
+            val isBook = withContext(Dispatchers.IO) {
+                OpeningBook.isBookMove(this@GameReviewActivity, parsedMove.fenBefore, parsedMove.uci)
+            }
+            if (seq != liveEvalSeq) return@launch
+
+            val isEngineBest = beforeBestUci != null && beforeBestUci.equals(parsedMove.uci, ignoreCase = true)
+            val isSoundSacrifice = !isBook &&
+                MoveClassifier.isLikelyPieceSacrifice(parsedMove) &&
+                epBefore < 0.92 &&
+                epAfter >= 0.45 &&
+                isEngineBest
+
+            // Lazy MultiPV=2 gap check ONLY when playing the cached #1 move (so cached evals can still grade GREAT!)
+            if (beforeSecondEp == null && !isBook && !isSoundSacrifice && isEngineBest) {
+                val resGap = engine.analyzePositionMultiPv(parsedMove.fenBefore, movetimeMs = 220, multiPv = 2)
+                if (seq != liveEvalSeq) return@launch
+                val g1 = resGap?.lines?.firstOrNull()
+                val g2 = resGap?.lines?.getOrNull(1)
+                val gapBest = resGap?.bestMoveUci ?: g1?.moveUci
+                if (gapBest != null && gapBest.equals(parsedMove.uci, ignoreCase = true) && g1 != null && g2 != null) {
+                    val epL1 = MoveClassifier.expectedPoints(g1.scoreCp, g1.mateIn, rating)
+                    val epL2 = MoveClassifier.expectedPoints(g2.scoreCp, g2.mateIn, rating)
+                    val gap = (epL1 - epL2).coerceAtLeast(0.0)
+                    beforeSecondEp = (epBefore - gap).coerceIn(0.0, 1.0)
+                }
+            }
+
+            // Run classification and SAN conversion off the main thread
+            val evaluatedPair = withContext(Dispatchers.IO) {
+                val cls = MoveClassifier.classifyMove(
+                    move = parsedMove,
+                    isBook = isBook,
+                    bestMoveUci = beforeBestUci,
+                    epBefore = epBefore,
+                    epAfter = epAfter,
+                    epSecondBest = beforeSecondEp,
+                    mateBefore = beforeMateForMover,
+                    mateAfterForMover = afterMateForMover,
+                    opponentPrevEpLoss = prevOppEpLoss
+                )
+
+                val evalBeforeWhiteCp = if (parsedMove.isWhite) beforeCpForMover else beforeCpForMover?.let { -it }
+                val mateBeforeWhite = if (parsedMove.isWhite) beforeMateForMover else beforeMateForMover?.let { -it }
+                val evalAfterWhiteCp = if (parsedMove.isCheckmateAfter) {
+                    if (parsedMove.isWhite) 3000 else -3000
+                } else if (parsedMove.isWhite) {
+                    afterCpForMover
+                } else {
+                    afterCpForMover?.let { -it }
+                }
+                val mateAfterWhite = if (parsedMove.isCheckmateAfter) {
+                    0
+                } else if (parsedMove.isWhite) {
+                    afterMateForMover
+                } else {
+                    afterMateForMover?.let { -it }
+                }
+                val epLoss = (epBefore - epAfter).coerceAtLeast(0.0)
+                val validBestUci = beforeBestUci?.takeIf { uciRegex.matches(it) }
+                val bestFrom = validBestUci?.substring(0, 2)
+                val bestTo = validBestUci?.substring(2, 4)
+                val bestSan = validBestUci?.let { PgnParser.uciToSan(parsedMove.fenBefore, it) }
+
+                val evaluatedMove = AnalyzedMove(
+                    ply = parsedMove.ply,
+                    moveNumber = parsedMove.moveNumber,
+                    isWhite = parsedMove.isWhite,
+                    san = parsedMove.san,
+                    uci = parsedMove.uci,
+                    from = parsedMove.from,
+                    to = parsedMove.to,
+                    piece = parsedMove.piece,
+                    bestMoveUci = validBestUci,
+                    bestMoveSan = bestSan,
+                    bestFrom = bestFrom,
+                    bestTo = bestTo,
+                    pvUci = beforePv,
+                    classification = cls,
+                    evalBeforeCp = evalBeforeWhiteCp,
+                    mateBefore = mateBeforeWhite,
+                    evalAfterCp = evalAfterWhiteCp,
+                    mateAfter = mateAfterWhite,
+                    expectedPointsBefore = epBefore,
+                    expectedPointsAfter = epAfter,
+                    accuracy = MoveClassifier.moveAccuracy(epLoss),
+                    isCheckAfter = isCheckAfter,
+                    fenBefore = parsedMove.fenBefore,
+                    fenAfter = parsedMove.fenAfter
+                )
+                Triple(evaluatedMove, evalAfterWhiteCp, mateAfterWhite)
+            }
+
+            if (isFinishing || isDestroyed || seq != liveEvalSeq) return@launch
+            val (evaluatedMove, evalAfterWhiteCp, mateAfterWhite) = evaluatedPair
+
+            if (nodeIndex in liveBranch.indices && liveBranch[nodeIndex].move.fenAfter == evaluatedMove.fenAfter) {
+                liveBranch[nodeIndex] = LiveMoveNode(
+                    move = evaluatedMove,
+                    prevOppEpLoss = prevOppEpLoss,
+                    isEvaluated = true,
+                    bestMoveCpForMover = beforeCpForMover,
+                    bestMateForMover = beforeMateForMover,
+                    afterCpWhite = evalAfterWhiteCp,
+                    afterMateWhite = mateAfterWhite,
+                    afterBestUci = afterBestUci,
+                    afterPvUci = afterPv
+                )
+            }
+
+            if (nodeIndex != liveBranch.lastIndex || mode != ReviewMode.LIVE_BRANCH || showingSummary) return@launch
+
+            val showArrow = showBestArrowOverride && evaluatedMove.shouldShowBestMoveArrow()
+            binding.reviewBoard.updateLiveEvaluationOverlay(
+                classification = evaluatedMove.classification,
+                bestMoveFrom = if (showArrow) evaluatedMove.bestFrom else null,
+                bestMoveTo = if (showArrow) evaluatedMove.bestTo else null
+            )
+            binding.evalBar.setEval(evalAfterWhiteCp, mateAfterWhite, flipped, animate = true)
+            binding.ivCurrentBadge.setImageResource(evaluatedMove.classification.iconRes)
+            binding.ivCurrentBadge.background = makeCircleBg(evaluatedMove.classification.badgeColor)
+            binding.ivCurrentBadge.contentDescription = evaluatedMove.classification.displayName
+            binding.tvCurrentMoveLabel.text = moveHeadlineText(evaluatedMove)
+            val sideTag = if (evaluatedMove.isWhite) "White" else "Black"
+            binding.tvCurrentSubLabel.text = if (showArrow && evaluatedMove.bestMoveSan != null) {
+                "$sideTag · Best: ${evaluatedMove.bestMoveSan}"
+            } else {
+                "$sideTag · Tap to play"
+            }
+            binding.tvCurrentEval.text = EvalFormatter.formatSigned(evalAfterWhiteCp, mateAfterWhite)
+            updateExplainPanel()
+            updateActionButtonStates()
+        }
+    }
+
+    private fun reEvaluateTopLiveNodeIfNeeded() {
+        val top = liveBranch.lastOrNull() ?: return
+        if (top.isEvaluated || liveEvalJob?.isActive == true) return
+        val stateBefore = safeStateFromFen(top.move.fenBefore) ?: return
+        val stateAfter = safeStateFromFen(top.move.fenAfter) ?: return
+        val prevNode = liveBranch.getOrNull(liveBranch.lastIndex - 1)
+        val usePrev = prevNode != null && prevNode.move.fenAfter == top.move.fenBefore
+        val cachedForFen = if (usePrev) null else report?.moves?.firstOrNull { it.fenBefore == top.move.fenBefore }
+        val isMateAfter = top.move.isCheckAfter && PgnParser.generateLegalMoves(stateAfter).isEmpty()
+        val isEnPassantCapture = top.move.piece.lowercaseChar() == 'p' &&
+            top.move.from.length == 2 &&
+            top.move.to.length == 2 &&
+            top.move.to == stateBefore.enPassant &&
+            stateBefore.board[top.move.to] == null
+        val capturedPiece = if (isEnPassantCapture) {
+            stateBefore.board["${top.move.to[0]}${top.move.from[1]}"]
+        } else {
+            stateBefore.board[top.move.to]
+        }
+        val parsed = ParsedMove(
+            ply = top.move.ply,
+            moveNumber = top.move.moveNumber,
+            isWhite = top.move.isWhite,
+            san = top.move.san,
+            uci = top.move.uci,
+            from = top.move.from,
+            to = top.move.to,
+            piece = top.move.piece,
+            capturedPiece = capturedPiece,
+            promotionPiece = top.move.uci.getOrNull(4),
+            isCastling = top.move.san.startsWith("O-O") || top.move.san.startsWith("0-0"),
+            isCheckmateAfter = isMateAfter,
+            fenBefore = top.move.fenBefore,
+            fenAfter = top.move.fenAfter,
+            boardBefore = stateBefore.board,
+            boardAfter = stateAfter.board
+        )
+        evaluateLiveMoveAsync(
+            seq = ++liveEvalSeq,
+            nodeIndex = liveBranch.lastIndex,
+            parsedMove = parsed,
+            isCheckAfter = top.move.isCheckAfter,
+            prevOppEpLoss = top.prevOppEpLoss,
+            cachedBeforeCpWhite = if (usePrev) prevNode?.afterCpWhite else cachedForFen?.evalBeforeCp,
+            cachedBeforeMateWhite = if (usePrev) prevNode?.afterMateWhite else cachedForFen?.mateBefore,
+            cachedBeforeBestUci = if (usePrev) prevNode?.afterBestUci else cachedForFen?.bestMoveUci,
+            cachedBeforePv = if (usePrev) prevNode?.afterPvUci.orEmpty() else cachedForFen?.pvUci.orEmpty()
+        )
+    }
+
+    private fun undoLiveMove() {
+        if (liveBranch.isEmpty()) return
+        cancelActiveLiveEval()
+        liveEvalSeq++
+        liveBranch.removeAt(liveBranch.lastIndex)
         selectedSquare = null
         legalTargets = emptyList()
+        mode = if (liveBranch.isNotEmpty()) ReviewMode.LIVE_BRANCH else ReviewMode.NORMAL
+        if (liveBranch.isEmpty()) {
+            // Keep liveEngine alive until onStop/onDestroy to avoid spawning overlapping Stockfish processes
+            jumpToPly(currentPly, animate = false)
+        } else {
+            activeFen = liveBranch.last().move.fenAfter
+            renderActiveView(animateMove = false)
+            updateExplainPanel()
+            updateActionButtonStates()
+            reEvaluateTopLiveNodeIfNeeded()
+        }
+    }
+
+    private fun returnToGamePosition() {
+        cancelTransientJobs()
+        clearLiveBranch()
         mode = ReviewMode.NORMAL
-        updateActionButtonStates()
+        jumpToPly(currentPly, animate = false)
+    }
+
+    private fun clearLiveBranch() {
+        cancelActiveLiveEval()
+        liveEvalSeq++
+        liveBranch.clear()
+    }
+
+    private fun stopLiveEngine() {
+        liveEngine?.requestStopSearch()
+        liveEngine?.stopEngine()
+        liveEngine = null
+    }
+
+    private fun cancelFastForward() {
+        fastForwardJob?.cancel()
+        fastForwardJob = null
+    }
+
+    private fun cancelTransientJobs() {
+        cancelFastForward()
+        showLineJob?.cancel()
+        showLineJob = null
+        showLineFinished = false
+        selectedSquare = null
+        legalTargets = emptyList()
     }
 
     private fun setActionItemState(icon: ImageView, label: TextView, active: Boolean, enabled: Boolean = true) {
@@ -1292,29 +1949,19 @@ class GameReviewActivity : AppCompatActivity() {
     }
 
     private fun updateActionButtonStates() {
-        val move = report?.moves?.getOrNull(currentPly - 1)
+        val move = activeAnalyzedMove()
 
-        val canRetry = move != null && move.classification.isRetryable() && !move.bestMoveUci.isNullOrBlank()
-        val retryEnabled = canRetry || mode == ReviewMode.RETRY
+        val explainEnabled = move != null
+        binding.btnExplain.isEnabled = explainEnabled
+        setActionItemState(binding.ivExplainIcon, binding.tvExplainLabel, active = explainExpanded, enabled = explainEnabled)
+
+        val bestEnabled = move != null && !move.bestMoveUci.isNullOrBlank()
+        binding.btnBestMove.isEnabled = bestEnabled
+        setActionItemState(binding.ivBestIcon, binding.tvBestLabel, active = mode == ReviewMode.BEST_PREVIEW, enabled = bestEnabled)
+
+        val retryEnabled = move != null && !move.bestMoveUci.isNullOrBlank()
         binding.btnRetry.isEnabled = retryEnabled
         setActionItemState(binding.ivRetryIcon, binding.tvRetryLabel, active = mode == ReviewMode.RETRY, enabled = retryEnabled)
-
-        val hasPv = move != null && move.pvUci.isNotEmpty()
-        val showEnabled = hasPv || mode == ReviewMode.SHOW_LINE
-        binding.btnShowLine.isEnabled = showEnabled
-        binding.ivShowIcon.setImageResource(
-            if (mode == ReviewMode.SHOW_LINE && !showLineFinished) R.drawable.ic_nav_pause else R.drawable.ic_nav_play
-        )
-        binding.tvShowLabel.text = if (mode == ReviewMode.SHOW_LINE) "Hide" else "Show"
-        setActionItemState(binding.ivShowIcon, binding.tvShowLabel, active = mode == ReviewMode.SHOW_LINE, enabled = showEnabled)
-
-        val bestEnabled = mode != ReviewMode.RETRY
-        binding.btnBestMove.isEnabled = bestEnabled
-        val bestActive = showBestArrowOverride && (mode == ReviewMode.NORMAL || mode == ReviewMode.ANALYSIS)
-        setActionItemState(binding.ivBestIcon, binding.tvBestLabel, active = bestActive, enabled = bestEnabled)
-
-        binding.tvAnalysisLabel.text = if (mode == ReviewMode.ANALYSIS) "Return" else "Analysis"
-        setActionItemState(binding.ivAnalysisIcon, binding.tvAnalysisLabel, active = mode == ReviewMode.ANALYSIS, enabled = true)
     }
 
     private fun makeCircleBg(color: Int): GradientDrawable {
@@ -1324,12 +1971,38 @@ class GameReviewActivity : AppCompatActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        if (!showingSummary && mode == ReviewMode.LIVE_BRANCH && liveBranch.lastOrNull()?.isEvaluated == false) {
+            reEvaluateTopLiveNodeIfNeeded()
+        }
+    }
+
+    override fun onStop() {
+        val wasFastForwarding = fastForwardJob?.isActive == true
+        val wasShowingLine = mode == ReviewMode.SHOW_LINE
+        cancelTransientJobs()
+        cancelActiveLiveEval()
+        liveEvalSeq++
+        stopLiveEngine()
+        if (wasShowingLine) {
+            mode = if (liveBranch.isNotEmpty()) ReviewMode.LIVE_BRANCH else ReviewMode.NORMAL
+            if (report != null && !showingSummary) {
+                renderActiveView(animateMove = false)
+                updateExplainPanel()
+                updateActionButtonStates()
+            }
+        } else if (wasFastForwarding && report != null && !showingSummary) {
+            updateExplainPanel()
+        }
+        super.onStop()
+    }
+
     override fun onDestroy() {
         analysisJob?.cancel()
-        showLineJob?.cancel()
-        liveAnalysisJob?.cancel()
-        analysisEngine?.stopEngine()
-        analysisEngine = null
+        cancelTransientJobs()
+        clearLiveBranch()
+        stopLiveEngine()
         super.onDestroy()
     }
 }

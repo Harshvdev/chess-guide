@@ -494,9 +494,10 @@
             <LinearLayout
                 android:id="@+id/topMaterialContainer"
                 android:layout_width="wrap_content"
-                android:layout_height="18dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:gravity="center_vertical"
+                android:minHeight="22dp"
                 android:orientation="horizontal" />
         </LinearLayout>
 
@@ -559,13 +560,14 @@
             <LinearLayout
                 android:id="@+id/bottomMaterialContainer"
                 android:layout_width="wrap_content"
-                android:layout_height="18dp"
+                android:layout_height="wrap_content"
                 android:layout_marginStart="8dp"
                 android:gravity="center_vertical"
+                android:minHeight="22dp"
                 android:orientation="horizontal" />
         </LinearLayout>
 
-        <!-- Sleek Rounded Move Grade Strip (NO avatar, NO coach paragraph) -->
+        <!-- Sleek Rounded Move Grade Strip + Collapsible Explain Panel -->
         <LinearLayout
             android:id="@+id/gradeStripCard"
             android:layout_width="match_parent"
@@ -573,61 +575,140 @@
             android:layout_marginHorizontal="10dp"
             android:layout_marginTop="2dp"
             android:background="@drawable/bg_grade_strip"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
+            android:orientation="vertical"
             android:paddingHorizontal="12dp"
             android:paddingVertical="9dp">
 
-            <ImageView
-                android:id="@+id/ivCurrentBadge"
-                android:layout_width="28dp"
-                android:layout_height="28dp"
-                android:contentDescription="Move classification"
-                android:padding="5dp" />
-
             <LinearLayout
-                android:layout_width="0dp"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:orientation="vertical">
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <ImageView
+                    android:id="@+id/ivCurrentBadge"
+                    android:layout_width="28dp"
+                    android:layout_height="28dp"
+                    android:contentDescription="Move classification"
+                    android:padding="5dp" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/tvCurrentMoveLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:text="Starting position"
+                        android:textColor="@color/text_primary"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/tvCurrentSubLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:ellipsize="end"
+                        android:maxLines="1"
+                        android:textColor="@color/text_secondary"
+                        android:textSize="12sp" />
+                </LinearLayout>
 
                 <TextView
-                    android:id="@+id/tvCurrentMoveLabel"
+                    android:id="@+id/btnReturnToGame"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:text="Starting position"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_show_line_btn"
+                    android:clickable="true"
+                    android:contentDescription="Return to game position"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:minHeight="32dp"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="4dp"
+                    android:text="Game"
+                    android:textColor="@color/accent"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:visibility="gone" />
+
+                <TextView
+                    android:id="@+id/tvCurrentEval"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_eval_pill"
+                    android:paddingHorizontal="9dp"
+                    android:paddingVertical="4dp"
+                    android:text="0.00"
                     android:textColor="@color/text_primary"
-                    android:textSize="14sp"
+                    android:textSize="13sp"
                     android:textStyle="bold" />
-
-                <TextView
-                    android:id="@+id/tvCurrentSubLabel"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:ellipsize="end"
-                    android:maxLines="1"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="12sp" />
             </LinearLayout>
 
-            <TextView
-                android:id="@+id/tvCurrentEval"
-                android:layout_width="wrap_content"
+            <!-- Collapsible Explain Panel (shown when Explain button is active) -->
+            <LinearLayout
+                android:id="@+id/explainPanel"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="8dp"
-                android:background="@drawable/bg_eval_pill"
-                android:paddingHorizontal="9dp"
-                android:paddingVertical="4dp"
-                android:text="0.00"
-                android:textColor="@color/text_primary"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:layout_marginTop="8dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvExplainText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:lineSpacingExtra="2dp"
+                    android:maxLines="4"
+                    android:textColor="#DEDEDA"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:id="@+id/btnShowLine"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginStart="8dp"
+                    android:background="@drawable/bg_show_line_btn"
+                    android:clickable="true"
+                    android:contentDescription="Show engine continuation line"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="10dp">
+
+                    <ImageView
+                        android:id="@+id/ivShowIcon"
+                        android:layout_width="14dp"
+                        android:layout_height="14dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_nav_play"
+                        app:tint="@color/text_primary" />
+
+                    <TextView
+                        android:id="@+id/tvShowLabel"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="4dp"
+                        android:text="Show"
+                        android:textColor="@color/text_primary"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </LinearLayout>
         </LinearLayout>
 
-        <!-- Integrated Horizontal Move Strip Row (<  moves...  >, Screenshot 4!) -->
+        <!-- Integrated Horizontal Move Strip Row (<  moves...  >) -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="48dp"
@@ -692,16 +773,78 @@
                 app:tint="@color/text_secondary" />
         </LinearLayout>
 
-        <!-- Single Clean Bottom Action Bar (Retry / Show / Best / Analysis + Big Green Next) -->
+        <!-- Exact Chess.com Android 3-Option Bottom Bar: Explain / Best / Retry + Big Green Next -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="64dp"
             android:background="@color/background"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="8dp"
+            android:paddingHorizontal="10dp"
             android:paddingTop="4dp"
             android:paddingBottom="10dp">
+
+            <LinearLayout
+                android:id="@+id/btnExplain"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="Explain move"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivExplainIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_nav_explain"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    android:id="@+id/tvExplainLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Explain"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/btnBestMove"
+                android:layout_width="0dp"
+                android:layout_height="52dp"
+                android:layout_weight="1"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:clickable="true"
+                android:contentDescription="Show best move"
+                android:focusable="true"
+                android:gravity="center"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:id="@+id/ivBestIcon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_nav_best"
+                    app:tint="@color/text_secondary" />
+
+                <TextView
+                    android:id="@+id/tvBestLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="Best"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/btnRetry"
@@ -734,108 +877,15 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <LinearLayout
-                android:id="@+id/btnShowLine"
-                android:layout_width="0dp"
-                android:layout_height="52dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:clickable="true"
-                android:contentDescription="Show engine line"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:id="@+id/ivShowIcon"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_nav_play"
-                    app:tint="@color/text_secondary" />
-
-                <TextView
-                    android:id="@+id/tvShowLabel"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Show"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/btnBestMove"
-                android:layout_width="0dp"
-                android:layout_height="52dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:clickable="true"
-                android:contentDescription="Toggle best move arrow"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:id="@+id/ivBestIcon"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_nav_best"
-                    app:tint="@color/text_secondary" />
-
-                <TextView
-                    android:id="@+id/tvBestLabel"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Best"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
-            <LinearLayout
-                android:id="@+id/btnAnalysis"
-                android:layout_width="0dp"
-                android:layout_height="52dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:clickable="true"
-                android:contentDescription="Free self analysis"
-                android:focusable="true"
-                android:gravity="center"
-                android:orientation="vertical">
-
-                <ImageView
-                    android:id="@+id/ivAnalysisIcon"
-                    android:layout_width="22dp"
-                    android:layout_height="22dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_nav_analysis"
-                    app:tint="@color/text_secondary" />
-
-                <TextView
-                    android:id="@+id/tvAnalysisLabel"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_marginTop="2dp"
-                    android:text="Analysis"
-                    android:textColor="@color/text_secondary"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
-
             <TextView
                 android:id="@+id/btnKeyNext"
                 android:layout_width="0dp"
                 android:layout_height="48dp"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1.75"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1.8"
                 android:background="@drawable/bg_btn_green_3d"
                 android:clickable="true"
-                android:contentDescription="Jump to next key moment"
+                android:contentDescription="Animate to next key moment"
                 android:focusable="true"
                 android:gravity="center"
                 android:paddingBottom="4dp"

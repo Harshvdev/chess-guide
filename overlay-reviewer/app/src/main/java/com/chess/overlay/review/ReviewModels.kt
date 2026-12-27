@@ -200,34 +200,50 @@ data class AnalyzedMove(
     }
 
     companion object {
+        private val SQUARE_REGEX = Regex("^[a-h][1-8]$")
+        private val UCI_REGEX = Regex("^[a-h][1-8][a-h][1-8][qrbn]?$")
+
         fun fromJson(obj: JSONObject): AnalyzedMove {
             val pvList = mutableListOf<String>()
             val pvArr = obj.optJSONArray("pvUci")
             if (pvArr != null) {
                 val limit = pvArr.length().coerceAtMost(16)
                 for (i in 0 until limit) {
-                    pvList.add(pvArr.getString(i))
+                    val mv = pvArr.getString(i)
+                    if (UCI_REGEX.matches(mv)) {
+                        pvList.add(mv)
+                    }
                 }
             }
+            val uci = obj.getString("uci")
+            val from = obj.getString("from")
+            val to = obj.getString("to")
+            val pieceStr = obj.getString("piece")
+            if (!SQUARE_REGEX.matches(from) || !SQUARE_REGEX.matches(to) || !UCI_REGEX.matches(uci) || pieceStr.isEmpty()) {
+                throw IllegalArgumentException("Invalid cached move fields")
+            }
+            val rawBestUci = if (obj.isNull("bestMoveUci")) null else obj.optString("bestMoveUci").takeIf { UCI_REGEX.matches(it) }
+            val rawBestFrom = if (obj.isNull("bestFrom")) null else obj.optString("bestFrom").takeIf { SQUARE_REGEX.matches(it) }
+            val rawBestTo = if (obj.isNull("bestTo")) null else obj.optString("bestTo").takeIf { SQUARE_REGEX.matches(it) }
             return AnalyzedMove(
                 ply = obj.getInt("ply"),
                 moveNumber = obj.getInt("moveNumber"),
                 isWhite = obj.getBoolean("isWhite"),
                 san = obj.getString("san"),
-                uci = obj.getString("uci"),
-                from = obj.getString("from"),
-                to = obj.getString("to"),
-                piece = obj.getString("piece").first(),
-                bestMoveUci = if (obj.isNull("bestMoveUci")) null else obj.optString("bestMoveUci").takeIf { it.isNotBlank() },
+                uci = uci,
+                from = from,
+                to = to,
+                piece = pieceStr.first(),
+                bestMoveUci = rawBestUci,
                 bestMoveSan = if (obj.isNull("bestMoveSan")) null else obj.optString("bestMoveSan").takeIf { it.isNotBlank() },
-                bestFrom = if (obj.isNull("bestFrom")) null else obj.optString("bestFrom").takeIf { it.isNotBlank() },
-                bestTo = if (obj.isNull("bestTo")) null else obj.optString("bestTo").takeIf { it.isNotBlank() },
+                bestFrom = rawBestFrom,
+                bestTo = rawBestTo,
                 pvUci = pvList,
                 classification = MoveClassification.fromName(obj.getString("classification")),
                 evalBeforeCp = if (obj.isNull("evalBeforeCp") || !obj.has("evalBeforeCp")) null else obj.getInt("evalBeforeCp"),
-                mateBefore = if (obj.isNull("mateBefore") || !obj.has("mateBefore")) null else obj.getInt("mateBefore"),
+                mateBefore = if (obj.isNull("mateBefore") || !obj.has("mateBefore")) null else obj.getInt("mateBefore").coerceIn(-999, 999),
                 evalAfterCp = if (obj.isNull("evalAfterCp")) null else obj.getInt("evalAfterCp"),
-                mateAfter = if (obj.isNull("mateAfter")) null else obj.getInt("mateAfter"),
+                mateAfter = if (obj.isNull("mateAfter")) null else obj.getInt("mateAfter").coerceIn(-999, 999),
                 expectedPointsBefore = obj.optDouble("epBefore", 0.5),
                 expectedPointsAfter = obj.optDouble("epAfter", 0.5),
                 accuracy = obj.optDouble("accuracy", 50.0),

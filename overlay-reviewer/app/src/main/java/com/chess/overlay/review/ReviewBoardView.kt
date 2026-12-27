@@ -142,7 +142,8 @@ class ReviewBoardView @JvmOverloads constructor(
         selectedSquare: String? = null,
         legalTargets: Set<String> = emptySet(),
         interactiveEnabled: Boolean = false,
-        animateMove: Boolean = false
+        animateMove: Boolean = false,
+        animateDurationMs: Long = 160L
     ) {
         this.board = board
         this.flipped = flipped
@@ -164,7 +165,7 @@ class ReviewBoardView @JvmOverloads constructor(
             animTo = lastMoveTo
             animProgress = 0f
             moveAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 160L
+                duration = animateDurationMs.coerceIn(60L, 400L)
                 interpolator = DecelerateInterpolator()
                 addUpdateListener {
                     animProgress = it.animatedValue as Float
@@ -179,6 +180,20 @@ class ReviewBoardView @JvmOverloads constructor(
             animProgress = 1f
             invalidate()
         }
+    }
+
+    /**
+     * Updates classification badge and best-move arrow in place without re-animating the piece.
+     */
+    fun updateLiveEvaluationOverlay(
+        classification: MoveClassification?,
+        bestMoveFrom: String?,
+        bestMoveTo: String?
+    ) {
+        this.classification = classification
+        this.bestMoveFrom = bestMoveFrom
+        this.bestMoveTo = bestMoveTo
+        invalidate()
     }
 
     fun setInteractiveSelection(selected: String?, targets: Set<String>) {
@@ -305,7 +320,7 @@ class ReviewBoardView @JvmOverloads constructor(
         val ap = animPiece
         val af = animFrom
         val at = animTo
-        if (ap != null && af != null && at != null && animProgress < 1f) {
+        if (ap != null && af != null && at != null && af.length == 2 && at.length == 2 && animProgress < 1f) {
             val fr = squareRect(af, sq)
             val tr = squareRect(at, sq)
             val left = fr.left + (tr.left - fr.left) * animProgress
@@ -342,6 +357,7 @@ class ReviewBoardView @JvmOverloads constructor(
     }
 
     private fun squareRect(sqName: String, sq: Float): RectF {
+        if (sqName.length != 2) return RectF()
         val fileIdx = sqName[0] - 'a'
         val rankIdx = sqName[1] - '1'
         val col = if (flipped) 7 - fileIdx else fileIdx
